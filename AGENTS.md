@@ -1,0 +1,80 @@
+# EasyMarriage — Development Instructions
+
+## Project
+
+EasyMarriage is a wedding planning and management SaaS application built and maintained by a solo developer.
+
+## Source of Truth
+
+Refer to the following documents before implementing relevant functionality:
+
+- `docs/PRD.md`
+- `docs/SDD.md`
+- `docs/DATABASE_DESIGN.md`
+- `docs/API_DESIGN.md`
+
+The PRD is frozen. Do not change product requirements or introduce additional features without approval.
+
+If documentation contains conflicting requirements, explain the conflict and ask for a decision.
+
+## Architecture
+
+- Full-stack Next.js App Router
+- TypeScript and Node.js
+- Modular monolith
+- MongoDB Atlas
+- Amazon S3
+- MongoDB-backed background jobs
+- Separate Node.js worker
+- Single EC2 instance
+- Docker Compose and NGINX
+- No CI/CD initially
+
+Do not introduce a separate Express backend or microservices.
+
+## Development Principles
+
+- Keep the code simple, readable, and maintainable.
+- Prefer clear solutions over unnecessary abstractions.
+- Implement only the requested functionality.
+- Avoid unnecessary dependencies.
+- Follow existing project conventions.
+- Use meaningful variable, function, and file names.
+- Work on one approved task at a time. Keep changes within that task and run the relevant checks before reporting it complete.
+- Keep business logic separate from UI and HTTP handlers.
+- Reuse existing components and utilities.
+- Explain important architectural decisions.
+- Do not modify unrelated files.
+
+## Security
+
+- Never expose secrets or environment variables in client-side code.
+- Never commit credentials.
+- Validate all external inputs.
+- Enforce authorization on the server.
+- Resolve the wedding from the caller's verified session or scoped credential. Check wedding ownership for every protected read, write, and related record lookup.
+- Never trust client-supplied roles or wedding ownership.
+- Protect invitation tokens and private S3 files.
+- Prevent duplicate RSVP, payment, and check-in operations where required.
+
+## Development Workflow
+
+1. Understand the requirements.
+2. Inspect the relevant existing code.
+3. Discuss major implementation decisions.
+4. Obtain approval for significant changes.
+5. Implement the approved task.
+6. Run relevant checks and tests.
+7. Explain the changes and remaining limitations.
+
+Do not commit, push, install new dependencies, or make destructive changes without explicit authorization.
+
+When instructed to plan or discuss, do not modify the project.
+
+## Project Philosophy
+
+This project is maintained by one developer.
+
+Avoid enterprise-level complexity unless justified by a real requirement.
+
+Build incrementally, keep the project working after every milestone, and prioritize correctness, simplicity, security, and maintainability.

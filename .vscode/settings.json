@@ -1,0 +1,7 @@
+{
+  "editor.insertSpaces": true,
+  "editor.tabSize": 2,
+  "[typescript][typescriptreact][javascript][javascriptreact][css][json][jsonc]": {
+    "editor.formatOnSave": true
+  }
+}

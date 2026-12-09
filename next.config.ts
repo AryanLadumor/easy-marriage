@@ -5,6 +5,11 @@ const nextConfig: NextConfig = {
   experimental: {
     agentUpgrade: false,
   },
+  logging: {
+    incomingRequests: {
+      ignore: [/^\/api\/auth\/verify-email(?:\?|$)/],
+    },
+  },
   turbopack: {
     rules: {
       "*.css": {

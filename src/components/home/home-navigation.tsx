@@ -1,4 +1,5 @@
-import Image from "next/image";
+import Link from "next/link";
+import { BrandLink } from "@/components/brand-link";
 import { EarlyAccess } from "./early-access";
 import { Icon } from "./icon";
 
@@ -9,24 +10,20 @@ const navigation = [
   ["FAQ", "#faq"],
 ] as const;
 
-function Brand() {
-  return (
-    <a className="home-brand" href="#top">
-      <Image src="/home/logo.png" alt="" width={34} height={34} />
-      EasyMarriage
-    </a>
-  );
-}
-
 function NavigationLinks() {
-  return navigation.map(([label, href]) => <a key={href} href={href}>{label}</a>);
+  return (
+    <>
+      {navigation.map(([label, href]) => <a key={href} href={href}>{label}</a>)}
+      <Link href="/login">Sign in</Link>
+    </>
+  );
 }
 
 export function HomeHeader() {
   return (
     <header className="home-header">
       <div className="home-container home-header-inner">
-        <Brand />
+        <BrandLink className="home-brand" href="#top" />
         <nav className="home-desktop-nav" aria-label="Main navigation"><NavigationLinks /></nav>
         <EarlyAccess />
         <details className="home-mobile-nav">
@@ -42,7 +39,7 @@ export function HomeFooter() {
   return (
     <footer className="home-footer">
       <div className="home-container home-footer-inner">
-        <Brand />
+        <BrandLink className="home-brand" href="#top" />
         <nav aria-label="Footer navigation"><NavigationLinks /></nav>
       </div>
     </footer>

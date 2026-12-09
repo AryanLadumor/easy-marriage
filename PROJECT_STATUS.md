@@ -1,24 +1,33 @@
 # EasyMarriage project status
 
-Last updated December 9, 2026.
+Last updated December 9, 2026. Development branch `dev`.
 
-## Built so far
+## Milestones
 
-- **Project scaffold.** Next.js App Router, strict TypeScript, npm, ESLint, and Tailwind CSS. The scaffold commit `4f6922c` was pushed to `origin/dev`.
-- **Public homepage.** Implemented at `/` using the desktop and mobile designs from the Google Stitch project **EasyMarriage SaaS Landing Page**. The responsive page includes navigation, a hero, a fictional Aarav & Meera workspace preview, planning features, a wedding website theme preview, roles, a workflow section, guest experience, privacy, and an FAQ.
-- **Homepage components.** [The route](src/app/page.tsx) assembles [homepage components](src/components/home/). The components share branding, navigation, icons, and the early-access button. Tailwind utilities and [global CSS](src/app/globals.css) provide the styling. The Stitch logo and photos are stored in [public/home](public/home/).
-- **Homepage decisions.** The dashboard and theme previews are static examples. The mobile menu, FAQ, and links between sections work. **Request early access** is intentionally visible and disabled on desktop and mobile until a destination is agreed.
-- **Gallery photo sizing.** Both guest-experience photos now use image size hints that match the gallery's one-column and two-column layouts, which switch above 540 px.
-- **Git state at this update.** The homepage milestone is committed locally on `dev` and awaits a push.
+### December 9, 2026 — Project scaffold
 
-## Last verification
+- Set up Next.js App Router, strict TypeScript, npm, ESLint, and Tailwind CSS. Scaffold commit `4f6922c`.
+- Verified a clean dependency install, lint, type checking, a production build, and the development and production servers.
 
-After the component refactor, `npm run lint`, `npm run typecheck`, and `npm run build` passed. Chrome checks passed at 320, 390, 768, and 1440 pixels, covering navigation, FAQ behavior, section links, image loading, and the disabled early-access buttons.
+### December 9, 2026 — Public homepage
 
-After the photo sizing fix, lint, TypeScript, and the production build passed again. Chrome at 2× pixel density verified the layout at 540, 541, 600, and 1440 px. At 600 px, both photos requested 640 px image variants for their columns.
+- Built the responsive homepage at `/` from the desktop and mobile designs in the Google Stitch project **EasyMarriage SaaS Landing Page**. Homepage commit `5c01564`.
+- The page includes a fictional Aarav & Meera workspace, planning features, wedding website themes, roles, workflow, guest experience, privacy, and an FAQ. **Request early access** remains visible and disabled until a destination is agreed.
+- The [route](src/app/page.tsx) assembles [homepage components](src/components/home/). Styling uses Tailwind utilities and [global CSS](src/app/globals.css). The Stitch logo and photos are in [public/home](public/home/).
+- Verified lint, type checking, the production build, and Chrome checks from 320 to 1440 px. Checked the gallery's 540 px layout switch and confirmed that both photos use column-sized image variants at 600 px with 2× pixel density.
 
-## Next milestone
+### December 9, 2026 — Signup, sign-in, and sign-out
 
-The proposed next milestone is server-side environment validation and a development MongoDB Atlas connection. Confirm that scope before implementation. Authentication, wedding membership, and the first protected workspace follow as separate tasks. The homepage currently requires zero environment variables. Application APIs, the worker, storage, email, and deployment are still pending.
+- Built responsive `/signup` and `/login` pages and linked them from the homepage. Better Auth's email/password API at `/api/auth/[...all]` stores accounts and sessions through the official MongoDB adapter. The login page shows an active session and lets the user sign out.
+- Sign-in requires a verified email. The local development inbox `.auth-mail/` holds verification links and is ignored by Git. Production signup stays closed until pilot onboarding and email delivery are in place.
+- Addressed code review findings. The server trims signup names, rejects names outside 1–100 characters after trimming, and ignores caller-supplied client IP headers when throttling direct auth requests. Throttled responses return `429` with `Retry-After`.
+- Verified lint, type checking, and the production build. Tested signup, verification, invalid credentials, session persistence, and sign-out using a disposable local MongoDB replica set. Direct API checks confirmed that invalid names create no accounts and forwarded headers cannot change the login throttle. A browser check confirmed that sign-out revokes the session and clears the cookie.
+- The developer completed code review and manual testing. The development Atlas browser check covered signup, local email verification, invalid credentials, sign-in, session persistence, and sign-out.
+
+## Remaining work
+
+- Signup rejects passwords shorter than eight characters. The form still gives a generic error for that case.
+- Production signup needs controlled pilot onboarding and verification email delivery. Per-client throttling belongs in deployment work, once only NGINX can reach Next.js and NGINX replaces incoming client IP headers.
+- **Proposed next feature:** let a verified user create one wedding workspace and become its first admin. Wedding setup, organizer invitations, and the first protected workspace remain separate from the completed auth milestone.
 
 Use the [PRD](docs/PRD.md), [SDD](docs/SDD.md), [database design](docs/DATABASE_DESIGN.md), and [API design](docs/API_DESIGN.md) for requirements and implementation decisions.

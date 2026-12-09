@@ -21,6 +21,7 @@ npm-debug.log*
 # local environment files
 .env*
 !.env.example
+/.auth-mail/
 
 # typescript
 *.tsbuildinfo

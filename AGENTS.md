@@ -4,6 +4,12 @@
 
 EasyMarriage is a wedding planning and management SaaS application built and maintained by a solo developer.
 
+## Project status
+
+Read [PROJECT_STATUS.md](PROJECT_STATUS.md) at the start of every project task, including in a new chat. Use it to understand what is built, what has been verified, and what remains. Check the current code and Git status when accuracy depends on them. Use the design documents below for product and architecture decisions.
+
+Update `PROJECT_STATUS.md` as part of any task that changes the implementation, verification status, or next step. Record the date, what changed, which checks actually ran, and any remaining work or blockers. Distinguish local work from pushed changes and proposed work from approved work. Keep the file concise by updating the current summary as milestones progress.
+
 ## Source of Truth
 
 Refer to the following documents before implementing relevant functionality:

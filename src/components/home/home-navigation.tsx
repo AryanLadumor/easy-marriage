@@ -1,0 +1,50 @@
+import Image from "next/image";
+import { EarlyAccess } from "./early-access";
+import { Icon } from "./icon";
+
+const navigation = [
+  ["Features", "#features"],
+  ["How it works", "#how-it-works"],
+  ["Wedding website", "#wedding-website"],
+  ["FAQ", "#faq"],
+] as const;
+
+function Brand() {
+  return (
+    <a className="home-brand" href="#top">
+      <Image src="/home/logo.png" alt="" width={34} height={34} />
+      EasyMarriage
+    </a>
+  );
+}
+
+function NavigationLinks() {
+  return navigation.map(([label, href]) => <a key={href} href={href}>{label}</a>);
+}
+
+export function HomeHeader() {
+  return (
+    <header className="home-header">
+      <div className="home-container home-header-inner">
+        <Brand />
+        <nav className="home-desktop-nav" aria-label="Main navigation"><NavigationLinks /></nav>
+        <EarlyAccess />
+        <details className="home-mobile-nav">
+          <summary><Icon name="menu" /><span className="sr-only">Menu</span></summary>
+          <nav aria-label="Mobile navigation"><NavigationLinks /></nav>
+        </details>
+      </div>
+    </header>
+  );
+}
+
+export function HomeFooter() {
+  return (
+    <footer className="home-footer">
+      <div className="home-container home-footer-inner">
+        <Brand />
+        <nav aria-label="Footer navigation"><NavigationLinks /></nav>
+      </div>
+    </footer>
+  );
+}

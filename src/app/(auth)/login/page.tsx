@@ -6,7 +6,9 @@ import { getAuthAvailability } from "@/lib/auth-config";
 export const metadata: Metadata = { title: "Sign in | EasyMarriage" };
 export const dynamic = "force-dynamic";
 
-export default function LoginPage() {
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ signedOut?: string }> }) {
   const availability = getAuthAvailability();
-  return availability === "ready" ? <LoginPanel /> : <AuthForm mode="login" availability={availability} />;
+  return availability === "ready"
+    ? <LoginPanel initiallySignedOut={(await searchParams).signedOut === "1"} />
+    : <AuthForm mode="login" availability={availability} />;
 }

@@ -4,16 +4,12 @@ import { WeddingForm } from "@/components/wedding/wedding-form";
 import { WeddingHeader } from "@/components/wedding/wedding-header";
 import { WeddingUnavailable } from "@/components/wedding/wedding-unavailable";
 import styles from "@/components/wedding/wedding.module.css";
-import { DEFAULT_WEDDING_TIME_ZONE } from "@/modules/weddings/wedding-input";
+import { weddingTimeZones } from "@/modules/weddings/wedding-input";
 import { loadWedding } from "../load-wedding";
 
 export const metadata: Metadata = { title: "Create your wedding | EasyMarriage" };
 
-const timeZones = [
-  DEFAULT_WEDDING_TIME_ZONE,
-  "UTC",
-  ...Intl.supportedValuesOf("timeZone").filter((zone) => zone !== DEFAULT_WEDDING_TIME_ZONE && zone !== "Asia/Calcutta"),
-];
+const timeZones = weddingTimeZones();
 
 export default async function CreateWeddingPage() {
   const result = await loadWedding();

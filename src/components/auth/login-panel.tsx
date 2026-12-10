@@ -5,30 +5,12 @@ import { useState } from "react";
 import { authClient } from "@/lib/auth-client";
 import { WeddingEntryLink } from "@/components/wedding/wedding-entry-link";
 import { AuthForm } from "./auth-form";
+import { SignOutButton } from "./sign-out-button";
 import styles from "./auth.module.css";
 
-export function LoginPanel() {
+export function LoginPanel({ initiallySignedOut = false }: { initiallySignedOut?: boolean }) {
   const { data: session, isPending } = authClient.useSession();
-  const [signedOut, setSignedOut] = useState(false);
-  const [signingOut, setSigningOut] = useState(false);
-  const [signOutFailed, setSignOutFailed] = useState(false);
-
-  async function signOut() {
-    setSigningOut(true);
-    setSignOutFailed(false);
-    try {
-      const { error } = await authClient.signOut();
-      if (error) {
-        setSignOutFailed(true);
-        return;
-      }
-      setSignedOut(true);
-    } catch {
-      setSignOutFailed(true);
-    } finally {
-      setSigningOut(false);
-    }
-  }
+  const [signedOut, setSignedOut] = useState(initiallySignedOut);
 
   if (session) {
     return (
@@ -37,10 +19,7 @@ export function LoginPanel() {
         <p className={styles.intro}>Signed in as {session.user.email}.</p>
         <div className={styles.fields}>
           <WeddingEntryLink className={styles.workspaceLink} />
-          <button type="button" className={styles.submit} onClick={signOut} disabled={signingOut}>
-            {signingOut ? "Signing out…" : "Sign out"}
-          </button>
-          {signOutFailed && <p className={styles.feedbackError} role="alert">We couldn’t sign you out. Try again shortly.</p>}
+          <SignOutButton className={styles.submit} errorClassName={styles.feedbackError} onSignedOut={() => setSignedOut(true)} />
           <Link className={styles.back} href="/">Continue to homepage</Link>
         </div>
       </section>

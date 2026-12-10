@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { WeddingHeader } from "@/components/wedding/wedding-header";
 import { WeddingUnavailable } from "@/components/wedding/wedding-unavailable";
 import styles from "@/components/wedding/wedding.module.css";
-import { DEFAULT_WEDDING_TIME_ZONE, type AdminRole } from "@/modules/weddings/wedding-input";
+import { isWeddingAdmin, weddingTimeZoneLabel, type AdminRole } from "@/modules/weddings/wedding-input";
 import { loadWedding } from "./load-wedding";
 
 export const metadata: Metadata = { title: "Wedding overview | EasyMarriage" };
@@ -27,22 +28,23 @@ function initial(name: string) {
 }
 
 export default async function WeddingOverviewPage({ searchParams }: {
-  searchParams: Promise<{ created?: string }>;
+  searchParams: Promise<{ created?: string; saved?: string }>;
 }) {
   const result = await loadWedding();
   if (result.message) return <WeddingUnavailable message={result.message} />;
   if (!result.workspace) redirect("/wedding/new");
 
-  const { wedding, admins } = result.workspace;
+  const { wedding, admins, membership, viewerName } = result.workspace;
+  const admin = isWeddingAdmin(membership.role);
   const date = dateFormat.format(new Date(`${wedding.primaryDate}T00:00:00Z`));
-  const timeZone = wedding.timezone === DEFAULT_WEDDING_TIME_ZONE
-    ? "India Standard Time (Asia/Kolkata)" : wedding.timezone.replaceAll("_", " ");
+  const timeZone = weddingTimeZoneLabel(wedding.timezone);
   const monogram = `${initial(wedding.groomName)}&${initial(wedding.brideName)}`;
-  const created = (await searchParams).created === "1";
+  const { created, saved } = await searchParams;
+  const confirmation = saved === "1" ? "Wedding details saved" : created === "1" ? "Workspace created" : null;
 
   return (
     <>
-      <WeddingHeader overview />
+      <WeddingHeader overview account={{ name: viewerName, admin }} />
       <main className={styles.overviewLayout}>
         <section className={styles.hero} aria-labelledby="wedding-name">
           <span className={styles.monogram} aria-hidden="true">{monogram}</span>
@@ -50,12 +52,22 @@ export default async function WeddingOverviewPage({ searchParams }: {
             <h1 id="wedding-name">{wedding.groomName} &amp; {wedding.brideName}’s Wedding</h1>
             <time dateTime={wedding.primaryDate}>{date}</time>
           </div>
-          {created && <p className={styles.photoBadge} role="status">Workspace created</p>}
+          {confirmation && <p className={styles.photoBadge} role="status">{confirmation}</p>}
         </section>
 
         <div className={styles.overviewGrid}>
           <section className={styles.card} aria-labelledby="details-heading">
-            <h2 className={styles.sectionTitle} id="details-heading">Wedding details</h2>
+            <div className={styles.cardHeader}>
+              <h2 className={styles.sectionTitle} id="details-heading">Wedding details</h2>
+              {admin && (
+                <Link className={styles.secondaryAction} href="/wedding/edit" prefetch={false}>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m15 5 4 4M4 20l4-.8L20 7a1.4 1.4 0 0 0 0-2l-1-1a1.4 1.4 0 0 0-2 0L5 16l-1 4Z" />
+                  </svg>
+                  Edit details
+                </Link>
+              )}
+            </div>
             <dl className={styles.details}>
               <div>
                 <dt><span className={styles.iconTile}><DetailIcon icon="calendar" /></span>Wedding date</dt>
@@ -65,6 +77,12 @@ export default async function WeddingOverviewPage({ searchParams }: {
                 <dt><span className={styles.iconTile}><DetailIcon icon="clock" /></span>Time zone</dt>
                 <dd>{timeZone}</dd>
               </div>
+              {wedding.description && (
+                <div className={styles.description}>
+                  <dt>Description</dt>
+                  <dd>{wedding.description}</dd>
+                </div>
+              )}
             </dl>
           </section>
 

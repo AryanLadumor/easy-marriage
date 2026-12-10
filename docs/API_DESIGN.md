@@ -72,7 +72,7 @@ Better Auth handles login, registration, verification, reset password, session a
 | GET /me | U | No body → safe account + membership or null |
 | POST /weddings | U | brideName, groomName, primaryDate, timezone, ownRole → wedding + membership (201) |
 | GET /weddings/current | M | No body → wedding details |
-| PATCH /weddings/current | A | names, primaryDate, timezone, description → updated wedding |
+| PATCH /weddings/current | A | `expectedWeddingId` plus one or more of `brideName`, `groomName`, `primaryDate`, `timezone`, `description` → updated wedding |
 | POST /weddings/current/cover | A | capped multipart image → validated cover reference (201) |
 | GET /memberships | M | status filter → members (limited contact fields) |
 | POST /membership-invitations | A | email, role, requestId → invitation ID + queued email (201) |
@@ -85,6 +85,8 @@ Better Auth handles login, registration, verification, reset password, session a
 ```json
 {"brideName": "Priya", "groomName": "Rohan", "primaryDate": "2027-02-10", "timezone": "Asia/Kolkata", "ownRole": "bride"}
 ```
+
+For updates, resolve the wedding from the caller’s active admin membership. Use `expectedWeddingId` only to confirm that the form showed that wedding. A mismatch returns `409 WEDDING_CHANGED` without saving. Omitted fields retain their current values.
 
 Create the wedding and first membership together in a transaction. The second admin joins later. `ownRole` must be bride or groom. Return 409 if the account already belongs to a wedding. Joining requires a valid unused invite, matching verified email, a free admin slot (if relevant) and no active membership elsewhere. Use unique partial indexes; accept and consume the invite in one transaction. Organizer removal does not delete expenses or task history; unassign their current tasks or mark them unavailable, revoke access and record the action. Do not expose a general admin-removal endpoint; handle occupied admin replacement through the verified recovery process from the PRD.
 

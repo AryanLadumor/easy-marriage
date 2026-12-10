@@ -1,18 +1,47 @@
 export const DEFAULT_WEDDING_TIME_ZONE = "Asia/Kolkata";
 export const WEDDING_NAME_MAX_LENGTH = 100;
+export const WEDDING_DESCRIPTION_MAX_LENGTH = 500;
 export type AdminRole = "bride" | "groom";
 
-export type WeddingInput = {
+export type WeddingDetails = {
   brideName: string;
   groomName: string;
   primaryDate: string;
   timezone: string;
-  ownRole: AdminRole;
 };
 
-export type WeddingFieldErrors = Partial<Record<keyof WeddingInput, string>>;
+export type WeddingInput = WeddingDetails & { ownRole: AdminRole };
+export type WeddingDetailsUpdate = Partial<WeddingDetails & { description: string }>;
+export type WeddingFieldErrors = Partial<Record<keyof WeddingDetailsUpdate | "ownRole", string>>;
 
-const weddingFields = new Set(["brideName", "groomName", "primaryDate", "timezone", "ownRole"]);
+export function normalizeWeddingDescription(value: string) {
+  return value.replace(/\r\n?/g, "\n");
+}
+
+export function isWeddingAdmin(role: string): role is AdminRole {
+  return role === "bride" || role === "groom";
+}
+
+export function weddingTimeZones(currentZone = DEFAULT_WEDDING_TIME_ZONE) {
+  return [...new Set([
+    DEFAULT_WEDDING_TIME_ZONE, "UTC", currentZone,
+    ...Intl.supportedValuesOf("timeZone").filter((zone) => zone !== "Asia/Calcutta"),
+  ])];
+}
+
+export function weddingTimeZoneLabel(zone: string) {
+  return zone === DEFAULT_WEDDING_TIME_ZONE ? "India Standard Time (Asia/Kolkata)" : zone.replaceAll("_", " ");
+}
+
+const detailValidators = {
+  brideName: (value: string) => value.length > 0 && value.length <= WEDDING_NAME_MAX_LENGTH ? undefined : "Enter the bride’s name (1–100 characters).",
+  groomName: (value: string) => value.length > 0 && value.length <= WEDDING_NAME_MAX_LENGTH ? undefined : "Enter the groom’s name (1–100 characters).",
+  primaryDate: (value: string) => isCalendarDate(value) ? undefined : "Choose a valid wedding date.",
+  timezone: (value: string) => isTimeZone(value) ? undefined : "Choose a valid time zone.",
+};
+const detailFields = ["brideName", "groomName", "primaryDate", "timezone"] as const;
+const weddingFields = new Set<string>([...detailFields, "ownRole"]);
+const editableFields = new Set<string>([...detailFields, "description", "expectedWeddingId"]);
 
 function isCalendarDate(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false;
@@ -30,27 +59,68 @@ function isTimeZone(value: string) {
   }
 }
 
-export function validateWeddingInput(value: unknown):
-  | { input: WeddingInput }
-  | { message: string; fields?: WeddingFieldErrors } {
-  if (!value || typeof value !== "object" || Array.isArray(value) ||
-    Object.keys(value).some((field) => !weddingFields.has(field))) {
+function isWeddingPayload(value: unknown, allowedFields: Set<string>): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).every((field) => allowedFields.has(field));
+}
+
+function readWeddingDetails(data: Record<string, unknown>, fields: WeddingFieldErrors, partial = false) {
+  const details: WeddingDetails = { brideName: "", groomName: "", primaryDate: "", timezone: "" };
+  const changes: WeddingDetailsUpdate = {};
+  for (const key of detailFields) {
+    if (partial && !Object.hasOwn(data, key)) continue;
+    const value = typeof data[key] === "string" ? data[key] : "";
+    const normalized = key === "brideName" || key === "groomName" ? value.trim() : value;
+    const message = detailValidators[key](normalized);
+    if (message) fields[key] = message;
+    details[key] = normalized;
+    changes[key] = normalized;
+  }
+  return { details, changes };
+}
+
+type ValidationResult<T> = { input: T } | { message: string; fields?: WeddingFieldErrors };
+
+export function validateWeddingInput(value: unknown): ValidationResult<WeddingInput> {
+  if (!isWeddingPayload(value, weddingFields)) {
     return { message: "Send only the wedding setup fields." };
   }
 
   const fields: WeddingFieldErrors = {};
-  const data = value as Record<string, unknown>;
-  const brideName = typeof data.brideName === "string" ? data.brideName.trim() : "";
-  const groomName = typeof data.groomName === "string" ? data.groomName.trim() : "";
-  const primaryDate = typeof data.primaryDate === "string" ? data.primaryDate : "";
-  const timezone = typeof data.timezone === "string" ? data.timezone : "";
-  const ownRole = data.ownRole === "bride" || data.ownRole === "groom" ? data.ownRole : null;
-  if (!brideName || brideName.length > WEDDING_NAME_MAX_LENGTH) fields.brideName = "Enter the bride’s name (1–100 characters).";
-  if (!groomName || groomName.length > WEDDING_NAME_MAX_LENGTH) fields.groomName = "Enter the groom’s name (1–100 characters).";
-  if (!isCalendarDate(primaryDate)) fields.primaryDate = "Choose a valid wedding date.";
-  if (!isTimeZone(timezone)) fields.timezone = "Choose a valid time zone.";
-  if (!ownRole) fields.ownRole = "Choose your admin role.";
-  if (!ownRole || Object.keys(fields).length) return { message: "Check the highlighted fields.", fields };
+  const { details } = readWeddingDetails(value, fields);
+  const ownRole = value.ownRole;
+  const validRole = typeof ownRole === "string" && isWeddingAdmin(ownRole);
+  if (!validRole) fields.ownRole = "Choose your admin role.";
+  if (!validRole || Object.keys(fields).length) return { message: "Check the highlighted fields.", fields };
 
-  return { input: { brideName, groomName, primaryDate, timezone, ownRole } };
+  return { input: { ...details, ownRole } };
+}
+
+export function validateWeddingUpdate(value: unknown): ValidationResult<{
+  expectedWeddingId: string;
+  changes: WeddingDetailsUpdate;
+}> {
+  if (!isWeddingPayload(value, editableFields)) {
+    return { message: "Send only the wedding reference and editable wedding fields." };
+  }
+  const { expectedWeddingId } = value;
+  if (typeof expectedWeddingId !== "string" || !/^[a-f\d]{24}$/i.test(expectedWeddingId)) {
+    return { message: "Reopen Edit details to get the current wedding before saving." };
+  }
+  if (Object.keys(value).length === 1) {
+    return { message: "Send at least one editable wedding field." };
+  }
+
+  const fields: WeddingFieldErrors = {};
+  const { changes } = readWeddingDetails(value, fields, true);
+  if (Object.hasOwn(value, "description")) {
+    const description = typeof value.description === "string" ? normalizeWeddingDescription(value.description).trim() : null;
+    if (description === null || description.length > WEDDING_DESCRIPTION_MAX_LENGTH) {
+      fields.description = `Enter a description of ${WEDDING_DESCRIPTION_MAX_LENGTH} characters or fewer.`;
+    } else {
+      changes.description = description;
+    }
+  }
+  if (Object.keys(fields).length) return { message: "Check the highlighted fields.", fields };
+  return { input: { expectedWeddingId: expectedWeddingId.toLowerCase(), changes } };
 }

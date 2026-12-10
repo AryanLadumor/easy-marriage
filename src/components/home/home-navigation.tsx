@@ -1,6 +1,6 @@
-import Link from "next/link";
 import { BrandLink } from "@/components/brand-link";
 import { EarlyAccess } from "./early-access";
+import { HomeAccountLink } from "./home-account-link";
 import { Icon } from "./icon";
 
 const navigation = [
@@ -14,7 +14,7 @@ function NavigationLinks() {
   return (
     <>
       {navigation.map(([label, href]) => <a key={href} href={href}>{label}</a>)}
-      <Link href="/login">Sign in</Link>
+      <HomeAccountLink />
     </>
   );
 }

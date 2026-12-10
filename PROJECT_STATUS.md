@@ -32,12 +32,25 @@ Last updated December 10, 2026. Development branch `dev`.
 - Verified lint, type checking, and the production build. HTTP and Chrome checks using a disposable local MongoDB replica set covered origin and field validation, unauthorized access, concurrent creation, wedding isolation, and the desktop and mobile workflow.
 - Fixed two review findings. Wedding pages read sessions without refreshing them during server rendering. The browser and wedding API responses now deliver renewed cookies through writable responses. Wedding API logs include a request ID, operation, and sanitized failure category. Reran lint, type checking, the production build, and local HTTP and Chrome checks, including renewal for a near-expiry session and simulated index and transaction failures.
 - Manually checked the development Atlas flow in an isolated browser session. An existing verified test account with no wedding saw **Create your wedding** after login. Empty required fields were blocked. A whitespace-only bride name received a field error. Creating a wedding with padded names, a valid date, the default India time zone, and the Bride role saved trimmed names and displayed the correct overview, admin slot, and empty Events state. Reload retained the wedding, `/wedding/new` redirected to the overview, sign-out denied the private route, and sign-in again showed **Open your wedding** leading to the saved overview. A separately signed-in Chrome account displayed its own different wedding. The existing Chrome account also retained its overview after reload and its Events link reached the section. The Atlas test wedding remains in the development database.
-- Before committing, reran `npm run lint`, `npm run typecheck`, and `git diff --check`; all passed. The wedding milestone is committed locally on `dev`. It has not been pushed.
+- Before committing, reran `npm run lint`, `npm run typecheck`, and `git diff --check`. All passed. Onboarding and the private overview are in commit `3d96093`.
+
+### December 10, 2026 — Edit wedding details
+
+- Added an admin-only **Edit details** action to the existing overview and built `/wedding/edit` from the approved desktop and mobile Stitch designs. The prefilled form supports both names, the wedding date, the time zone, and an optional description of up to 500 characters. Cancel returns without saving. Successful saves show the updated overview and a confirmation.
+- Added `PATCH /api/v1/weddings/current` for partial updates. The server resolves the wedding from the verified user's active admin membership, validates editable fields, and checks the request origin. Existing weddings can be edited without a migration.
+- Passed lint, TypeScript, the production build, and HTTP and Chrome checks using a disposable MongoDB replica set. Verified the existing creation flow, editing at desktop and mobile sizes, cancel, validation, persistence after reload, organizer restrictions, and wedding isolation.
+- Manually tested the running `localhost:3000` app in the user's Chrome session. Checked prefilled details, Cancel, required names, unchanged saves, and saving both names, the date, the time zone, and a cleared description. Verified the saved changes persisted after reload and restored the original details. Visually checked the overview and form at 390 px. A check on a confirmed development Atlas connection is still pending for edits.
+- Fixed two review findings. Saves require the wedding ID shown in the form and reject a mismatch with the wedding resolved from the current session. The form compares description line endings consistently so date-only edits omit an unchanged description. Verified both cases in Chrome and HTTP tests with disposable MongoDB, including a switched session and a newer description saved while a date edit was open. Lint, TypeScript, and the production build passed again.
+
+### December 10, 2026 — Signed-in navigation
+
+- The wedding overview header shows the signed-in account name, the admin or organizer label, and **Sign out**. It uses the existing Better Auth session and sign-out endpoint. The public homepage navigation shows **Wedding workspace** for signed-in users and **Sign in** for visitors.
+- Passed lint, TypeScript, the production build, and Chrome checks with a disposable local database. Verified desktop and mobile navigation, the 320 px overview header, routing to onboarding for an account without a wedding, sign-out confirmation, and session revocation.
 
 ## Remaining work
 
 - Signup rejects passwords shorter than eight characters. The form still gives a generic error for that case.
 - Production signup needs controlled pilot onboarding and verification email delivery. Per-client throttling belongs in deployment work, once only NGINX can reach Next.js and NGINX replaces incoming client IP headers.
-- **Proposed next feature:** edit the saved wedding details as an admin. Cover uploads, inviting the second admin or other organizers, and adding events remain separate tasks.
+- **Proposed next feature:** invite the second wedding admin. Cover uploads, organizer invitations, and adding events remain separate tasks.
 
 Use the [PRD](docs/PRD.md), [SDD](docs/SDD.md), [database design](docs/DATABASE_DESIGN.md), and [API design](docs/API_DESIGN.md) for requirements and implementation decisions.

@@ -4,10 +4,11 @@ import { MongoNetworkError, MongoServerError, MongoServerSelectionError, ObjectI
 import { getAuth } from "@/lib/auth";
 import { getAuthConfig } from "@/lib/auth-config";
 import { getMongoConnection } from "@/lib/mongodb";
-import type { AdminRole, WeddingInput } from "./wedding-input";
+import { isWeddingAdmin, type AdminRole, type WeddingDetails, type WeddingDetailsUpdate, type WeddingInput } from "./wedding-input";
 
-type WeddingRecord = Omit<WeddingInput, "ownRole"> & {
+type WeddingRecord = WeddingDetails & {
   _id: ObjectId;
+  description?: string;
   status: "active" | "archived";
   createdBy: string;
   createdAt: Date;
@@ -29,7 +30,7 @@ export class WeddingError extends Error {
   }
 }
 
-type FailureCategory = "database_connection" | "session_lookup" | "membership_indexes" | "create_transaction";
+type FailureCategory = "database_connection" | "session_lookup" | "membership_indexes" | "create_transaction" | "update_wedding";
 
 export class WeddingOperationError extends Error {
   readonly category: FailureCategory;
@@ -66,6 +67,7 @@ async function getWeddingContext(headers: Headers, responseHeaders?: Headers) {
   if (!session.user.emailVerified) throw new WeddingError(403, "EMAIL_NOT_VERIFIED", "Verify your email to continue.");
   return {
     userId: session.user.id,
+    viewerName: session.user.name,
     client,
     weddings: db.collection<WeddingRecord>("weddings"),
     memberships: db.collection<MembershipRecord>("memberships"),
@@ -103,6 +105,7 @@ function weddingDetails(wedding: WeddingRecord) {
     groomName: wedding.groomName,
     primaryDate: wedding.primaryDate,
     timezone: wedding.timezone,
+    ...(wedding.description !== undefined ? { description: wedding.description } : {}),
     status: wedding.status,
   };
 }
@@ -159,8 +162,35 @@ export async function createWedding(headers: Headers, input: WeddingInput, respo
   };
 }
 
-export async function getCurrentWedding(headers: Headers, responseHeaders?: Headers) {
+export async function updateCurrentWedding(
+  headers: Headers,
+  expectedWeddingId: string,
+  changes: WeddingDetailsUpdate,
+  responseHeaders: Headers,
+) {
   const { userId, weddings, memberships } = await getWeddingContext(headers, responseHeaders);
+  const membership = await memberships.findOne({ userId, status: "active" });
+  if (!membership) throw new WeddingError(404, "WEDDING_NOT_FOUND", "You don’t have a wedding workspace yet.");
+  if (!isWeddingAdmin(membership.role)) {
+    throw new WeddingError(403, "WEDDING_ADMIN_REQUIRED", "Only wedding admins can edit these details.");
+  }
+  if (membership.weddingId.toHexString() !== expectedWeddingId) {
+    throw new WeddingError(409, "WEDDING_CHANGED", "This form is for a different wedding. Reopen Edit details from your current workspace.");
+  }
+
+  const wedding = await weddings.findOneAndUpdate(
+    { _id: membership.weddingId, status: "active" },
+    { $set: { ...changes, updatedAt: new Date() } },
+    { returnDocument: "after" },
+  ).catch((error: unknown) => {
+    throw new WeddingOperationError("update_wedding", error);
+  });
+  if (!wedding) throw new WeddingError(404, "WEDDING_NOT_FOUND", "Your wedding workspace is unavailable.");
+  return weddingDetails(wedding);
+}
+
+export async function getCurrentWedding(headers: Headers, responseHeaders?: Headers) {
+  const { userId, viewerName, weddings, memberships } = await getWeddingContext(headers, responseHeaders);
   const membership = await memberships.findOne({ userId, status: "active" });
   if (!membership) return null;
 
@@ -177,5 +207,6 @@ export async function getCurrentWedding(headers: Headers, responseHeaders?: Head
     wedding: weddingDetails(wedding),
     membership: { role: membership.role },
     admins: admins.map(({ role, userId: adminId }) => ({ role, isYou: adminId === userId })),
+    viewerName,
   };
 }

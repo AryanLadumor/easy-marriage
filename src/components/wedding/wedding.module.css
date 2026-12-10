@@ -49,6 +49,48 @@
   color: var(--home-deep-wine);
 }
 
+.account {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  min-width: 0;
+  margin-inline-start: auto;
+  padding-block: 0.4rem;
+}
+
+.accountIdentity {
+  min-width: 0;
+  max-width: 14rem;
+  text-align: right;
+}
+
+.accountIdentity span {
+  display: block;
+  color: var(--home-muted);
+  font-size: 0.73rem;
+}
+
+.accountIdentity strong {
+  display: block;
+  overflow: hidden;
+  color: var(--home-ink);
+  font-size: 0.9rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account .secondaryAction {
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+.accountError {
+  grid-column: 1 / -1;
+  color: #922a40;
+  font-size: 0.82rem;
+}
+
 .header :focus-visible,
 .setupLayout :focus-visible,
 .overviewLayout :focus-visible {
@@ -143,6 +185,7 @@
 
 .field input,
 .field select,
+.field textarea,
 .roleChoice {
   width: 100%;
   min-width: 0;
@@ -160,7 +203,7 @@
   text-overflow: ellipsis;
 }
 
-.field :is(input, select)[aria-invalid="true"] {
+.field :is(input, select, textarea)[aria-invalid="true"] {
   border-color: var(--home-wine);
 }
 
@@ -220,6 +263,71 @@
 
 .submit:hover { background: var(--home-deep-wine); }
 .submit:disabled { cursor: wait; opacity: 0.75; }
+
+.cardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.55rem 1rem;
+}
+
+.secondaryAction {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.5rem 0.8rem;
+  border: 1px solid #cdb3ba;
+  border-radius: 0.5rem;
+  background: white;
+  color: var(--home-ink);
+  font-weight: 600;
+}
+
+.secondaryAction:hover { background: var(--home-blush); }
+.secondaryAction:disabled { opacity: 0.6; }
+.secondaryAction svg { width: 1rem; height: 1rem; }
+.cardHeader .secondaryAction { font-size: 0.875rem; }
+
+.editCard { grid-column: 1; grid-row: 1; }
+.editCard h1 {
+  color: var(--home-deep-wine);
+  font-size: clamp(1.8rem, 3.6vw, 2.5rem);
+  font-weight: 700;
+  letter-spacing: -0.045em;
+  line-height: 1.12;
+}
+
+.editCard textarea { resize: vertical; }
+.editActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding-top: 1.4rem;
+  border-top: 1px solid var(--home-border);
+}
+.editActions .submit { margin: 0; }
+
+.editLayout .editCouple {
+  grid-column: 2;
+  grid-row: 1;
+  justify-content: center;
+  background-image: linear-gradient(158deg, #702c40ad, #53182bd9), url("/home/floral.webp");
+  text-align: center;
+}
+
+.editCoupleNames { overflow-wrap: anywhere; }
+.editCoupleNames p {
+  margin-top: 1rem;
+  font-size: clamp(1.5rem, 3vw, 2.4rem);
+  font-weight: 700;
+  letter-spacing: -0.045em;
+  line-height: 1.15;
+}
+.editCoupleNames time { display: block; margin-top: 0.45rem; color: #ffe6ed; }
+.editBack { display: none; }
 
 .example,
 .hero {
@@ -346,6 +454,8 @@
 
 .iconTile svg { width: 1.2rem; height: 1.2rem; }
 .details .iconTile { position: absolute; inset: 0.15rem auto auto 0; }
+.details .description { padding-inline-start: 0; }
+.description dd { white-space: pre-wrap; }
 .admins > div { display: flex; justify-content: space-between; gap: 0.75rem; padding-block: 0.35rem 0.7rem; }
 .admins > div + div { padding-top: 0.8rem; border-top: 1px solid var(--home-border); }
 .admins dd { min-width: 0; font-weight: 600; text-align: right; }
@@ -378,11 +488,47 @@
   .navigation,
   .example { display: none; }
 
+  .headerContent { gap: 0.55rem; }
+  .account { gap: 0.25rem 0.45rem; }
+  .account .secondaryAction { padding-inline: 0.55rem; }
+
   .setupLayout {
     display: block;
     width: 100%;
     padding-top: 0;
   }
+
+  .editHeader { display: none; }
+  .editLayout .editCouple {
+    display: flex;
+    min-height: 9.6rem;
+    justify-content: space-between;
+    gap: 0.85rem;
+    padding: 1rem 1rem 1.4rem;
+    border-radius: 0;
+    text-align: left;
+  }
+  .editBack {
+    display: grid;
+    width: 2.75rem;
+    height: 2.75rem;
+    place-items: center;
+    border-radius: 50%;
+    background: #fff3;
+  }
+  .editBack svg { width: 1.4rem; height: 1.4rem; }
+  .editBack:focus-visible { outline-color: white; }
+  .editCoupleNames { display: flex; align-items: center; gap: 0.7rem; }
+  .editCoupleNames p { margin: 0; }
+  .editCoupleNames time { display: none; }
+  .editLayout .editCard {
+    position: relative;
+    margin-top: -0.65rem;
+    padding: 1.45rem 1rem 1rem;
+    border-radius: 0.9rem 0.9rem 0 0;
+    background: white;
+  }
+  .editActions { display: grid; padding-top: 0.5rem; border-top: 0; }
 
   .formCard {
     padding: 0;
@@ -412,6 +558,8 @@
 }
 
 @media (max-width: 355px) {
+  .brand { gap: 0.22rem; font-size: 0.95rem; }
+  .brand img { width: 1.65rem; height: 1.65rem; }
   .roleGrid { grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
   .field select { font-size: 0.92rem; }
 }

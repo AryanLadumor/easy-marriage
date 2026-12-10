@@ -2,9 +2,14 @@
 
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
   DEFAULT_WEDDING_TIME_ZONE,
+  WEDDING_DESCRIPTION_MAX_LENGTH,
   WEDDING_NAME_MAX_LENGTH,
+  normalizeWeddingDescription,
+  weddingTimeZoneLabel,
+  type WeddingDetails,
   type WeddingFieldErrors,
 } from "@/modules/weddings/wedding-input";
 import styles from "./wedding.module.css";
@@ -16,26 +21,44 @@ const fields = [
 
 type FormError = { message: string; fields?: WeddingFieldErrors };
 
-export function WeddingForm({ timeZones }: { timeZones: string[] }) {
+type WeddingFormProps = {
+  timeZones: string[];
+  initialDetails?: WeddingDetails & { id: string; description?: string };
+};
+
+export function WeddingForm({ timeZones, initialDetails }: WeddingFormProps) {
   const router = useRouter();
+  const editing = initialDetails !== undefined;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<FormError>();
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) return;
-    const input = Object.fromEntries(new FormData(event.currentTarget));
+    const entries = Array.from(new FormData(event.currentTarget));
+    const input = Object.fromEntries(initialDetails ? entries.filter(([name, value]) => {
+      const original = initialDetails[name as keyof typeof initialDetails] ?? "";
+      if (name === "description" && typeof value === "string") {
+        return normalizeWeddingDescription(value) !== normalizeWeddingDescription(original);
+      }
+      return value !== original;
+    }) : entries);
+    if (editing && !Object.keys(input).length) {
+      router.replace("/wedding");
+      return;
+    }
     setPending(true);
     setError(undefined);
 
     try {
-      const response = await fetch("/api/v1/weddings", {
-        method: "POST",
+      const response = await fetch(editing ? "/api/v1/weddings/current" : "/api/v1/weddings", {
+        method: editing ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(input),
+        body: JSON.stringify(initialDetails ? { ...input, expectedWeddingId: initialDetails.id } : input),
       });
       if (response.ok) {
-        router.replace("/wedding?created=1");
+        if (editing) window.location.replace("/wedding?saved=1");
+        else router.replace("/wedding?created=1");
         return;
       }
       if (response.status === 401) {
@@ -47,7 +70,7 @@ export function WeddingForm({ timeZones }: { timeZones: string[] }) {
         router.replace("/wedding");
         return;
       }
-      setError(failure ?? { message: "Couldn’t create your wedding. Try again shortly." });
+      setError(failure ?? { message: editing ? "Couldn’t save your wedding details. Try again shortly." : "Couldn’t create your wedding. Try again shortly." });
     } catch {
       setError({ message: "Couldn’t reach the server. Try again shortly." });
     }
@@ -66,12 +89,12 @@ export function WeddingForm({ timeZones }: { timeZones: string[] }) {
   return (
     <form className={styles.form} method="post" onSubmit={submit}>
       <fieldset className={styles.group} disabled={pending}>
-        <legend className={styles.eyebrow}>Couple details</legend>
+        {!editing && <legend className={styles.eyebrow}>Couple details</legend>}
         <div className={styles.fieldGrid}>
           {fields.map(({ name, label, placeholder }) => (
             <label className={styles.field} key={name}>
               {label}
-              <input name={name} placeholder={placeholder} required maxLength={WEDDING_NAME_MAX_LENGTH} {...fieldAccessibility(name)} />
+              <input name={name} defaultValue={initialDetails?.[name]} placeholder={placeholder} required maxLength={WEDDING_NAME_MAX_LENGTH} {...fieldAccessibility(name)} />
               {fieldError(name)}
             </label>
           ))}
@@ -79,19 +102,19 @@ export function WeddingForm({ timeZones }: { timeZones: string[] }) {
       </fieldset>
 
       <fieldset className={styles.group} disabled={pending}>
-        <legend className={styles.eyebrow}>Wedding details</legend>
+        {!editing && <legend className={styles.eyebrow}>Wedding details</legend>}
         <div className={`${styles.fieldGrid} ${styles.scheduleGrid}`}>
           <label className={styles.field}>
             Wedding date
-            <input name="primaryDate" type="date" required {...fieldAccessibility("primaryDate")} />
+            <input name="primaryDate" type="date" defaultValue={initialDetails?.primaryDate} required {...fieldAccessibility("primaryDate")} />
             {fieldError("primaryDate")}
           </label>
           <label className={styles.field}>
             Time zone
-            <select name="timezone" defaultValue={DEFAULT_WEDDING_TIME_ZONE} {...fieldAccessibility("timezone")}>
+            <select name="timezone" defaultValue={initialDetails?.timezone ?? DEFAULT_WEDDING_TIME_ZONE} {...fieldAccessibility("timezone")}>
               {timeZones.map((zone) => (
                 <option value={zone} key={zone}>
-                  {zone === DEFAULT_WEDDING_TIME_ZONE ? "India Standard Time (Asia/Kolkata)" : zone.replaceAll("_", " ")}
+                  {weddingTimeZoneLabel(zone)}
                 </option>
               ))}
             </select>
@@ -100,7 +123,13 @@ export function WeddingForm({ timeZones }: { timeZones: string[] }) {
         </div>
       </fieldset>
 
-      <fieldset className={styles.group} disabled={pending} aria-describedby={error?.fields?.ownRole ? "role-note error-ownRole" : "role-note"}>
+      {editing ? (
+        <label className={styles.field}>
+          Description (optional)
+          <textarea name="description" defaultValue={initialDetails.description} maxLength={WEDDING_DESCRIPTION_MAX_LENGTH} rows={3} disabled={pending} {...fieldAccessibility("description")} />
+          {fieldError("description")}
+        </label>
+      ) : <fieldset className={styles.group} disabled={pending} aria-describedby={error?.fields?.ownRole ? "role-note error-ownRole" : "role-note"}>
         <legend className={styles.roleLegend}>
           <span className={styles.eyebrow}>Your admin role</span>
           Which admin role is yours?
@@ -111,12 +140,18 @@ export function WeddingForm({ timeZones }: { timeZones: string[] }) {
         </div>
         <p className={styles.roleNote} id="role-note">You’ll be the first admin. The other admin can join later.</p>
         {fieldError("ownRole")}
-      </fieldset>
+      </fieldset>}
 
       {error && <p className={styles.fieldError} role="alert">{error.message}</p>}
-      <button className={styles.submit} type="submit" disabled={pending}>
-        {pending ? "Creating wedding…" : "Create wedding"}
-      </button>
+      {editing ? (
+        <div className={styles.editActions}>
+          <button className={styles.submit} type="submit" disabled={pending}>{pending ? "Saving…" : "Save changes"}</button>
+          {pending ? <button className={styles.secondaryAction} type="button" disabled>Cancel</button> :
+            <Link className={styles.secondaryAction} href="/wedding">Cancel</Link>}
+        </div>
+      ) : (
+        <button className={styles.submit} type="submit" disabled={pending}>{pending ? "Creating wedding…" : "Create wedding"}</button>
+      )}
     </form>
   );
 }

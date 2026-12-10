@@ -42,7 +42,7 @@ export function WorkspacePreview() {
           <dl className="preview-metrics">
             <div><dt>Tasks completed</dt><dd><span className="metric-value">48 <small>/ 62</small></span><span className="metric-caption">77% complete</span></dd></div>
             <div><dt>Confirmed guests</dt><dd><span className="metric-value">312</span><span className="metric-caption">48 awaiting reply</span></dd></div>
-            <div><dt>Recorded payments</dt><dd><span className="metric-value">₹24.8L</span><span className="metric-caption">Completed vendor payments</span></dd></div>
+            <div><dt>Recorded expenses</dt><dd><span className="metric-value">₹24.8L</span><span className="metric-caption">Spent or committed</span></dd></div>
           </dl>
           <div className="preview-panels">
             <section className="preview-panel">
@@ -54,11 +54,11 @@ export function WorkspacePreview() {
               </ul>
             </section>
             <section className="preview-panel preview-activity">
-              <h3>Recent activity</h3>
+              <h3>Upcoming tasks</h3>
               <ul>
-                <li><Icon name="check" /><span>Floral décor payment recorded<small>14 minutes ago</small></span></li>
-                <li><Icon name="mail" /><span>12 guests replied to Sangeet Night<small>1 hour ago</small></span></li>
-                <li><Icon name="globe" /><span>Wedding website published<small>Yesterday</small></span></li>
+                <li><Icon name="check" /><span>Confirm floral décor<small>Due today</small></span></li>
+                <li><Icon name="mail" /><span>Review pending RSVPs<small>Due tomorrow</small></span></li>
+                <li><Icon name="globe" /><span>Publish the wedding website<small>Due this week</small></span></li>
               </ul>
             </section>
           </div>

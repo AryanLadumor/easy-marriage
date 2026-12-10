@@ -7,7 +7,7 @@ export function WeddingAccount({ name, admin }: { name: string; admin: boolean }
   return (
     <div className={styles.account}>
       <div className={styles.accountIdentity}>
-        <span>{admin ? "Admin logged in" : "Organizer logged in"}</span>
+        <span>{admin ? "Admin logged in" : "Manager logged in"}</span>
         {name && <strong title={name}>{name}</strong>}
       </div>
       <SignOutButton

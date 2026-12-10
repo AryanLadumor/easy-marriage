@@ -10,12 +10,12 @@ export function WeddingWebsitePreview() {
         <div className="website-preview" aria-label="Sample wedding website themes and preview">
           <div className="theme-list">
             <p className="home-label">Themes</p>
-            <ul><li>Royal Elegant</li><li>Modern Minimal</li><li>Traditional Indian</li></ul>
+            <ul><li>Classic Indian</li><li>Minimal Elegant</li><li>Modern Celebration</li></ul>
           </div>
           <div className="theme-preview">
             <Image src="/home/floral.webp" alt="" fill sizes="(max-width: 760px) 100vw, 65vw" />
             <div className="theme-preview-copy">
-              <span className="home-label">Royal Elegant · Sample</span>
+              <span className="home-label">Classic Indian · Sample</span>
               <h3>Aarav &amp; Meera</h3>
               <p>November 18–20 · Udaipur</p>
               <p>Join us for three days of celebrations by the lake.</p>

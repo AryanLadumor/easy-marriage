@@ -1,9 +1,9 @@
 import { Icon } from "./icon";
 
 const roles = [
-  { title: "Bride & Groom", icon: "heart", description: "Set up your wedding, invite organizers, and make decisions together.", label: "Wedding admins" },
-  { title: "Organizers", icon: "users", description: "Coordinate events, tasks, vendors, expenses, and guest lists in a shared workspace.", label: "Family & planners" },
-  { title: "Guests", icon: "mail", description: "Open a personal invitation, RSVP to events, and see the details shared with you.", label: "No account required" },
+  { title: "Admins", icon: "heart", description: "Set up your wedding, invite members, and manage their access.", label: "Wedding admins" },
+  { title: "Managers", icon: "users", description: "Coordinate events, tasks, vendors, expenses, and guest lists in a shared workspace.", label: "Family & trusted friends" },
+  { title: "Guests", icon: "mail", description: "Open a personal invitation, view your events, and RSVP for your party.", label: "No account required" },
 ] as const;
 
 export function CollaborationRoles() {

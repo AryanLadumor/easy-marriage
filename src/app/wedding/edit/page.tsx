@@ -5,7 +5,7 @@ import { WeddingForm } from "@/components/wedding/wedding-form";
 import { WeddingHeader } from "@/components/wedding/wedding-header";
 import { WeddingUnavailable } from "@/components/wedding/wedding-unavailable";
 import styles from "@/components/wedding/wedding.module.css";
-import { isWeddingAdmin, weddingTimeZones } from "@/modules/weddings/wedding-input";
+import { weddingTimeZones } from "@/modules/weddings/wedding-input";
 import { loadWedding } from "../load-wedding";
 
 export const metadata: Metadata = { title: "Edit wedding details | EasyMarriage" };
@@ -16,7 +16,6 @@ export default async function EditWeddingPage() {
   const result = await loadWedding();
   if (result.message) return <WeddingUnavailable message={result.message} />;
   if (!result.workspace) redirect("/wedding/new");
-  if (!isWeddingAdmin(result.workspace.membership.role)) redirect("/wedding");
 
   const { wedding } = result.workspace;
   const monogram = `${Array.from(wedding.groomName)[0]}&${Array.from(wedding.brideName)[0]}`.toLocaleUpperCase();

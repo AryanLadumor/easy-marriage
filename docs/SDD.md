@@ -1,727 +1,2677 @@
+# EasyMarriage
+## System Design Architecture Document
+
+**Version:** V1  
+**Status:** Approved Architecture Baseline  
+**Architecture Style:** Modular Monolith  
+**Application Type:** Full-stack Web Application
+
 ---
-title: 'EasyMarriage — System Design Document'
-subtitle: 'Architecture, Data Model, API Contracts & Deployment Design'
-author: 'EasyMarriage Engineering'
-date: '3 December 2026'
+
+# 1. Purpose
+
+This document defines the high-level system architecture for **EasyMarriage**, a collaborative Indian wedding-management platform.
+
+The purpose of this document is to establish:
+
+- Overall architecture
+- Major system components
+- Application boundaries
+- Backend structure
+- Authentication and authorization model
+- Data ownership and multi-tenancy
+- Guest-access architecture
+- File-storage architecture
+- Email architecture
+- Vendor-discovery integration
+- Wedding website architecture
+- Deployment topology
+- Security considerations
+- Scaling strategy
+- Reliability and failure-handling principles
+
+This document intentionally remains at the **system-design level**.
+
+Detailed:
+
+- MongoDB schemas
+- Collection structures
+- API request/response contracts
+- UI component architecture
+- Individual API implementation
+- Exact folder structure
+
+will be defined separately.
+
 ---
 
-# Document control
+# 2. Architecture Goals
 
-| Field | Value |
+The architecture should prioritize:
+
+1. **Simplicity**
+2. **Maintainability**
+3. **Fast development**
+4. **Clear domain boundaries**
+5. **Production readiness**
+6. **Low infrastructure overhead**
+7. **Reasonable scalability**
+8. **Security between weddings**
+9. **Excellent mobile guest experience**
+10. **Ability to evolve without premature distributed-system complexity**
+
+The architecture should comfortably support approximately:
+
+- Up to 1,000 guests per wedding
+- Up to 5,000 photos per wedding
+- Thousands of weddings over time
+
+without requiring major architectural changes.
+
+---
+
+# 3. Architecture Principles
+
+## 3.1 Start as a Modular Monolith
+
+The entire product will initially operate as one deployable application.
+
+We will not introduce microservices unless a future scaling or organizational requirement justifies them.
+
+---
+
+## 3.2 Wedding is the Tenant Boundary
+
+The primary unit of isolation is the:
+
+**Wedding**
+
+Almost every private domain object belongs to one wedding.
+
+Examples:
+
+- Events
+- Tasks
+- Guests
+- Vendors
+- Expenses
+- Photos
+- Invitations
+- Wedding Members
+
+This rule must be enforced consistently throughout the backend.
+
+---
+
+## 3.3 Explicit APIs
+
+Even though frontend and backend exist inside the same Next.js application, backend functionality should be exposed through clearly designed REST APIs where appropriate.
+
+This creates clean boundaries between:
+
+- UI
+- Authentication
+- Validation
+- Business logic
+- Data persistence
+
+---
+
+## 3.4 Guests Require No Accounts
+
+Wedding Guests should never be forced through an authentication flow.
+
+Guest-facing functionality will rely on secure, sufficiently random access tokens.
+
+---
+
+## 3.5 Managed Infrastructure Where Possible
+
+The product should avoid unnecessary infrastructure management.
+
+Managed services will be used for:
+
+- Application hosting
+- Database
+- Object storage
+- Email
+- Vendor discovery
+
+---
+
+# 4. Technology Stack
+
+| Layer | Technology |
 |---|---|
-| Document | EasyMarriage System Design Document (SDD) |
-| Version | 1.0 |
-| Status | **Implementation baseline — first technical edition** |
-| Date | 3 December 2026 |
-| Product baseline | EasyMarriage PRD v1.1, 19 approved MVP modules |
-| Initial release | Controlled pilot, approximately 3–5 real weddings |
-| Deployment | Single AWS EC2 instance, Docker Compose, NGINX |
-| Owner | EasyMarriage Engineering |
+| Language | TypeScript |
+| Frontend | Next.js |
+| Backend Runtime | Node.js through Next.js |
+| Backend API | Next.js Route Handlers |
+| API Style | REST |
+| Architecture | Modular Monolith |
+| Database | MongoDB Atlas |
+| ODM | Mongoose |
+| Validation | Zod |
+| Authentication | Better Auth (email and password) |
+| Sessions | Server-side sessions + secure cookies |
+| File Storage | Cloudflare R2 |
+| Email | Resend |
+| Background Email | MongoDB jobs + small batches |
+| Scheduling | Vercel Cron |
+| Vendor Discovery | Google Places API |
+| Livestream | YouTube Embed |
+| Hosting | Vercel |
+| Logging | Application / Vercel logs |
+| Realtime | Not used in V1 |
+| Product Analytics | Not used in MVP |
 
-**Scope guardrail.** This is a technical implementation of the frozen PRD, not a new feature proposal. The final Next.js choice **supersedes the older PRD's Express.js technology assumption**, without changing its product behavior. No standalone Express API, microservices, multi-wedding dashboard, budgeting, WhatsApp API, native apps, CI/CD pipeline, or vendor marketplace is introduced.
+---
 
-**Decision provenance.** Explicitly selected: modular monolith; Next.js App Router; Node.js; MongoDB Atlas; S3; EC2; Docker and Compose; NGINX; MongoDB durable jobs and separate worker; one instance; controlled pilot; defer CI/CD. **Implementation defaults adopted in this SDD, not separately confirmed:** TypeScript, Better Auth, MongoDB sessions, Mongoose, Zod, Amazon SES, Sharp, Let's Encrypt/Certbot, AWS Mumbai as preferred region, CloudWatch and AWS Systems Manager Parameter Store. These defaults may be substituted without expanding PRD scope. Domain ownership and an initial cost ceiling remain deployment configuration items.
-
-# Contents
-
-- [1. Executive architecture summary](#1-executive-architecture-summary)
-- [2. System boundaries and module ownership](#2-system-boundaries-and-module-ownership)
-- [3. Identities, authorization, and multi-tenancy](#3-identities-authorization-and-multi-tenancy)
-- [4. Data architecture and schema contracts](#4-data-architecture-and-schema-contracts)
-- [5. API architecture and contract conventions](#5-api-architecture-and-contract-conventions)
-- [6. Critical workflow specifications](#6-critical-workflow-specifications)
-- [7. Background jobs and email reliability](#7-background-jobs-and-email-reliability)
-- [8. Storage, privacy and media delivery](#8-storage-privacy-and-media-delivery)
-- [9. Rendering, cache and interactive UX](#9-rendering-cache-and-interactive-ux)
-- [10. EC2, Docker Compose and NGINX deployment design](#10-ec2-docker-compose-and-nginx-deployment-design)
-- [11. Observability, backup and disaster recovery](#11-observability-backup-and-disaster-recovery)
-- [12. Security and privacy review checklist](#12-security-and-privacy-review-checklist)
-- [13. Quality attributes and performance verification](#13-quality-attributes-and-performance-verification)
-- [14. Implementation roadmap and dependency order](#14-implementation-roadmap-and-dependency-order)
-- [15. Repository structure and coding conventions](#15-repository-structure-and-coding-conventions)
-- [16. Open implementation parameters and change control](#16-open-implementation-parameters-and-change-control)
-- [Appendix A. Engineering acceptance examples](#appendix-a-engineering-acceptance-examples)
-- [Appendix B. Official reference documentation](#appendix-b-official-reference-documentation)
-
-# 1. Executive architecture summary
-
-EasyMarriage is a **single deployable application codebase with two Node.js runtime processes**: a Next.js web server and a durable background-job worker. An NGINX reverse proxy provides HTTP routing and TLS termination. The processes run as three Docker Compose services on one EC2 instance. MongoDB Atlas hosts application records, sessions, and scheduled-job state. Private Amazon S3 buckets store images, photographs, and receipts. Amazon SES is the proposed transactional email service. There is no inter-service HTTP hop between frontend and an Express API.
-
-**Logical request path**
+# 5. High-Level System Architecture
 
 ```text
-Browser (Bride / Groom / Organizer / Guest)
-  |
-  | HTTPS
-  v
-NGINX (EC2, Docker)
-  |
-  +--> Next.js web (EC2, Docker)
-         |-- App Router pages, Server Components and Client Components
-         |-- Server Actions and Route Handlers
-         |-- Session / invitation authentication
-         |-- Authorization and application services
-         |-- Domain repositories --> MongoDB Atlas
-         |-- Media grants / metadata --> Private Amazon S3
-         +-- Durable jobs --> MongoDB Atlas jobs collection
-                                     ^
-                                     |
-                             Node.js worker (EC2, Docker)
-                               |-- Amazon SES (email)
-                               +-- S3 photo validation / thumbnails
+                         ┌──────────────────────┐
+                         │       Browser        │
+                         │                      │
+                         │ Members + Guests     │
+                         └──────────┬───────────┘
+                                    │
+                                    │ HTTPS
+                                    ▼
+                      ┌────────────────────────────┐
+                      │       Next.js App          │
+                      │          Vercel            │
+                      │                            │
+                      │  ┌──────────────────────┐  │
+                      │  │      React UI        │  │
+                      │  └──────────────────────┘  │
+                      │                            │
+                      │  ┌──────────────────────┐  │
+                      │  │ REST Route Handlers  │  │
+                      │  └──────────────────────┘  │
+                      │                            │
+                      │  ┌──────────────────────┐  │
+                      │  │ Business Services    │  │
+                      │  └──────────────────────┘  │
+                      │                            │
+                      │  ┌──────────────────────┐  │
+                      │  │ Persistence Layer    │  │
+                      │  └──────────────────────┘  │
+                      └────────────┬───────────────┘
+                                   │
+                ┌──────────────────┼─────────────────────┐
+                │                  │                     │
+                ▼                  ▼                     ▼
+       ┌────────────────┐ ┌────────────────┐   ┌────────────────┐
+       │ MongoDB Atlas  │ │ Cloudflare R2  │   │     Resend     │
+       │                │ │                │   │                │
+       │ App Data       │ │ Photos/Media   │   │ Email Delivery │
+       └────────────────┘ └────────────────┘   └────────────────┘
 
-Browser -- presigned upload / download --> S3 (only after server permission)
+                                   │
+                                   ▼
+                         ┌──────────────────┐
+                         │ Google Places API│
+                         │                  │
+                         │ Vendor Discovery │
+                         └──────────────────┘
 ```
 
-## 1.1 Architectural decisions
+---
 
-| ADR | Decision | Reason / constraint |
-|---|---|---|
-| ADR-001 | Modular monolith | One shared business model, avoids distributed coordination |
-| ADR-002 | Full-stack Next.js App Router | SSR for wedding websites and direct server-side domain access |
-| ADR-003 | Node.js LTS + TypeScript | Shared type system for web and worker |
-| ADR-004 | Single EC2 + Compose | Controlled pilot, simple manual operations; **not high availability** |
-| ADR-005 | NGINX as reverse proxy | TLS, canonical host, request forwarding, protection of port 3000 |
-| ADR-006 | MongoDB Atlas, shared collections | Several isolated wedding workspaces; no database per wedding |
-| ADR-007 | Private S3 with signed operations | Wedding gallery originals and receipts must not become public objects |
-| ADR-008 | MongoDB-backed durable queue | No additional queue service during pilot; worker runs separately |
-| ADR-009 | Database sessions for admins/organizers | Revocation and immediate membership enforcement |
-| ADR-010 | Event-invitation aggregate owns current attendance | Single-document atomic updates for common RSVP/check-in operations |
-| ADR-011 | Draft/published website presentation separated from live events | No accidental publication of design edits; event updates still go live |
-| ADR-012 | Manual container releases; no CI/CD | Matches user choice; tests, migration review, rollback remain required |
+# 6. Modular Monolith Architecture
 
-## 1.2 Pilot load assumptions (test inputs, not quotas)
+Although the entire application is deployed as one application, business functionality should be divided into domain modules.
 
-| Indicator | Planning scenario |
-|---|---|
-| Weddings | 3–5 active weddings |
-| Guests | 300–500 invitees per wedding |
-| Organizers | 5–15 per wedding |
-| RSVP burst | 20–50 simultaneous attempts across weddings |
-| Check-in devices | 10–20 simultaneous scanners |
-| Photos | Hundreds to thousands per wedding |
-| Deployment | One EC2 instance, candidate 2 vCPU / 4–8 GiB RAM; benchmark before selection |
-
-Scale only after measuring queue latency, peak memory during photo processing, database connection usage, file transfer volume, and p95 request latency. A single instance is a deliberate pilot risk; PRD availability targets are **objectives to validate**, not an achieved guarantee.
-
-# 2. System boundaries and module ownership
-
-The Next.js process handles HTTP transport and rendering. Business logic lives in domain modules. Each module exposes services; only its repository accesses its owned collections. Other modules call its public service rather than modifying its documents directly. Cross-module operations are orchestrated by application use cases and use transactions where atomicity is required.
-
-| PRD module | Owner / major service | Source of truth |
-|---|---|---|
-| M01 Authentication | AuthIntegration, SessionGuard | Better Auth collections |
-| M02 Wedding setup | WeddingService | weddings |
-| M03 Organizer management | MembershipService | memberships, membershipInvitations |
-| M04 Event management | EventService | events |
-| M05 Planning dashboard | PlanningQueryService | Read models computed from events/tasks/expenses/RSVP |
-| M06 Task planner | TaskService | tasks |
-| M07 Expense tracker | ExpenseService | expenses, media references |
-| M08 Vendor management | VendorService | vendors |
-| M09 Guest management | GuestService | guests, guestGroups |
-| M10 Digital invitations | InvitationService | invitations, eventInvitations |
-| M11 RSVP | RSVPService | eventInvitations.rsvp |
-| M12 Notifications | NotificationService, JobService | notifications, jobs, emailDeliveries |
-| M13 Guest portal | GuestPortalQueryService | Published website + invitation permissions |
-| M14 YouTube livestream | EventService, StreamEmbed | events.youtubeLive |
-| M15 Photo gallery | GalleryService, MediaService | galleries, photos, S3 |
-| M16 QR check-in | CheckInService | eventInvitations.checkIn, checkInOperations |
-| M17 Wedding-day dashboard | WeddingDayQueryService | Event/task/RSVP/check-in projections |
-| M18 Platform/security | Infrastructure adapters/guards | Shared infrastructure and auditLogs |
-| M19 Wedding website builder | WebsiteService | weddingWebsites |
-
-**Layer contract:** React UI / App Router -> Server Action or Route Handler -> authentication and capability check -> use-case/application service -> domain model -> repository -> Atlas/S3/job adapter. Server Components may call authorized query services directly rather than HTTP-calling their own API. Route Handlers and Server Actions both revalidate authorization.
-
-## 2.1 Runtime topology
-
-- `nginx`: internet-facing reverse proxy; only ports 80/443 exposed.
-- `web`: standalone Next.js server on an internal Docker network; health and readiness endpoints; does not run scheduled jobs.
-- `worker`: consumes MongoDB jobs and performs SES/email and photo operations; no listening public port.
-- Atlas, S3, and SES: managed cloud services, external to EC2; no MongoDB container on the server.
-- All state critical to restoring the app lives outside ephemeral container filesystems, except short-lived processing scratch files.
-
-# 3. Identities, authorization, and multi-tenancy
-
-## 3.1 Administrator and organizer login
-
-Use **Better Auth (proposed)** with its official MongoDB adapter. Let Better Auth own user, account, session and verification records. App membership documents reference its stable user ID. Do not create a parallel password/user database.
-
-1. User signs up with email/password; email verification is required before joining an operational wedding.
-2. Better Auth validates credentials and issues a secure, HttpOnly session cookie.
-3. For every protected request, the server resolves the session, then loads *current active* wedding membership.
-4. Each domain action checks its capability, its resource's `weddingId`, and all referenced child entities.
-5. Organizer revocation takes effect via membership check even if a previously issued cookie has not expired.
-
-**Session defaults:** Secure cookie with SameSite=Lax, `HttpOnly`, seven-day idle/expiry policy as configured; server-managed invalidation on password reset; disable session-cookie caching if it delays immediate revocation. Re-authentication for admin replacement and sensitive account changes. Rate limit login, resets and invitations. The exact library version, cookie attributes and session expiration are validated against the pinned release during implementation.
-
-## 3.2 Roles and capability matrix
-
-| Capability | Bride/Groom admin | Organizer | Invitation guest | Photographer upload grant |
-|---|---|---|---|---|
-| Wedding settings / admin replacement | Full | None | None | None |
-| Organizer invitations and removal | Full | None | None | None |
-| Events, tasks, expenses, vendors | Full | Operational | None | None |
-| Guest list, invitations, RSVP dashboard | Full | Operational | Own invited responses only | None |
-| QR scanning/check-in | Yes | Yes | Present QR only | None |
-| Website theme/draft/publish | Full | None | None | None |
-| Photo upload/publish | Full | Full | None | Upload only; no publish |
-| Private event gallery viewing | Full | Full | Only permitted event gallery | Not implicitly |
-
-Enforce **both role and resource ownership**. Frontend gating is convenience, never security. A staff member cannot access another wedding by changing an ID in a URL or JSON payload.
-
-## 3.3 Tenant key model
-
-Every wedding-owned collection has a required immutable `weddingId` (Mongo ObjectId or consistent string ID; choose one in code). Server-scoped repository calls receive a trusted `WeddingContext`, never a user-supplied unrestricted wedding ID. For every related ID (`eventId`, `guestId`, `vendorId`, `galleryId`), verify it belongs to the same wedding. Public lookups by slug use intentionally restricted projection/DTOs.
-
-Enforce one **active** wedding membership per authenticated user with a partial unique index on `userId`. Enforce one active Bride slot and one active Groom slot with a partial unique index on `(weddingId, role)` for those two roles. Organizer roles are unrestricted per wedding. Use a transaction / conditional claim when accepting a pending admin invitation; the initial wedding may have one active admin and one vacant/pending slot. Admin replacement requires verified recovery; do not introduce a third admin.
-
-## 3.4 Guest, QR and photographer tokens
-
-Guests do **not** receive accounts. Invitees receive high-entropy opaque bearer links. Persist only hashed credentials, with explicit invitation/wedding scope, expiry or revocation as appropriate. Avoid placing raw tokens in logs, telemetry, email-provider tags, referrers or analytics.
-
-**Preferred flow:** open `/i/[token]` -> validate token -> exchange into a short-lived, scoped HttpOnly guest-session cookie -> redirect to a tokenless guest page. The first landing request must be explicitly redacted in NGINX and application access logs; use `Referrer-Policy: no-referrer`, and avoid third-party analytics/scripts on sensitive pages. Token regeneration invalidates earlier sessions or checks the current invitation version.
-
-Use **distinct** QR/check-in tokens scoped to each event invitation: a QR token only resolves attendance eligibility when an authenticated operator scans it. It must not grant RSVP, invitation, or gallery access. Photographer upload grants scope to gallery/event and allow upload only; they must never inherit organizer permissions.
-
-## 3.5 CSRF, XSS, and authorization
-
-Session-cookie mutations require proper origin/CSRF protection; treat all Server Actions and Route Handlers as publicly callable and verify on the server. Validate rich text as plain text or sanitize at display. Verify redirect destinations and image sources; use Content Security Policy where practical, constrained by YouTube embeds and the Next.js runtime. Do not expose MongoDB/Mongoose documents directly as API responses.
-
-# 4. Data architecture and schema contracts
-
-**Database:** one EasyMarriage application database per environment in Atlas. Production data is separate from staging/development. Mongoose is proposed for domain schemas; Better Auth's MongoDB adapter owns its own collections using the native driver. Reuse database connections / pools, avoid one connection per request, set query timeouts and bounded pagination. Use Zod at HTTP boundaries and explicit domain invariants in services.
-
-## 4.1 Common document contract
-
-Every wedding-owned document uses: `_id`, `weddingId`, `createdAt`, `updatedAt`; optional `createdBy`, `updatedBy`, `archivedAt`, `version` as relevant. Use stable IDs, UTC instants and a configured IANA time zone per wedding (`Asia/Kolkata` initial default). Normalize emails for equality; keep display capitalization separately. Money is stored in integer minor currency units (`amountMinor: 500000` for ₹5,000) and currency ISO code (`INR`). Sensitive tokens are stored as hashes, never raw.
-
-## 4.2 Primary collection definitions
-
-| Collection | Required / key fields | Notes and invariants |
-|---|---|---|
-| `weddings` | `_id`, `brideName`, `groomName`, `primaryDate`, `timezone`, `status`, `createdBy` | One workspace per couple; status active/archived |
-| `memberships` | `weddingId`, `userId`, `role`, `status`, `joinedAt`, `revokedAt?` | Active-role uniqueness; revoke, do not erase history |
-| `membershipInvitations` | `weddingId`, `inviteeEmailNormalized`, `role`, `tokenHash`, `status`, `expiresAt`, `invitedBy` | Role either organizer or vacant Bride/Groom slot |
-| `events` | `weddingId`, `title`, `startAt`, `endAt?`, `venue`, `status`, `publicVisible`, `youtubeLive?` | Custom events; current operational state, UTC times |
-| `tasks` | `weddingId`, `eventId?`, `title`, `priority`, `status`, `dueAt?`, `assignedTo?`, `completedBy?`, `completedAt?` | Assignment targets active membership; completion history |
-| `expenses` | `weddingId`, `eventId?`, `vendorId?`, `payerUserId`, `payerSnapshot`, `amountMinor`, `currency`, `paidAt`, `category`, `receiptIds[]` | One actual payment per record; never a budget |
-| `vendors` | `weddingId`, `name`, `serviceType`, `contacts`, `eventIds[]`, `archivedAt?` | Directory only, no vendor accounts or marketplace |
-| `announcements` | `weddingId`, `eventId?`, `text`, `visibility`, `publishedAt?` | Public/private distinction |
-| `guests` | `weddingId`, `name`, `email?`, `phone?`, `guestGroupId?`, `archivedAt?` | Private records, optional contact fields |
-| `guestGroups` | `weddingId`, `name`, `memberGuestIds[]` or query-based membership | Membership of a family independent of invitation limits |
-| `invitations` | `weddingId`, `recipientType`, `recipientId`, `accessTokenHash`, `tokenVersion`, `status`, `expiresAt?`, `sentAt?` | One family or individual recipient, revocable bearer access |
-| `eventInvitations` | `weddingId`, `invitationId`, `eventId`, `maxAttendees`, `status`, `rsvp`, `checkIn`, `qrTokenHash` | Owns event eligibility and current counts |
-| `checkInOperations` | `weddingId`, `eventInvitationId`, `requestId`, `delta`, `operatorId`, `resultingCount`, `createdAt` | Unique idempotency record for successful mutations |
-| `galleries` | `weddingId`, `eventId`, `title`, `status`, `visibility` | Private per invited event; event-specific grants |
-| `photos` | `weddingId`, `galleryId`, `s3Key`, `thumbnailKeys`, `state`, `size`, `mediaType`, `uploadedBy`, `publishedAt?` | States pending/processing/ready/published/rejected |
-| `uploadGrants` | `weddingId`, `galleryId`, `tokenHash`, `expiresAt`, `revokedAt?`, `limits` | Restricted photographer grants |
-| `uploadSessions` | `weddingId`, `galleryId`, `objectKey`, `state`, `expiresAt`, `expectedType`, `maxBytes` | Track direct S3 upload completion and abandoned uploads |
-| `weddingWebsites` | `weddingId`, `slugNormalized`, `status`, `draft`, `published`, `draftRevision`, `publishedRevision` | Exactly one website per wedding; design vs operational data |
-| `notifications` | `weddingId`, `userId`, `type`, `payload`, `readAt?` | In-app member notifications |
-| `jobs` | `type`, `weddingId?`, `idempotencyKey`, `payload`, `status`, `runAt`, `attempts`, `leaseUntil?`, `lockedBy?` | Durable job delivery and scheduling |
-| `emailDeliveries` | `weddingId?`, `jobId`, `recipient`, `template`, `providerMessageId?`, `status`, `attempts` | Sending and bounce/complaint state; minimize PII |
-| `auditLogs` | `weddingId`, `actorType`, `actorId?`, `action`, `resourceType`, `resourceId`, `at`, `metadata` | Sensitive action history, exclude raw secrets |
-
-Better Auth collections (`user`, `account`, `session`, verification tables/collections) are owned by the pinned library and **are not recreated** as custom Mongoose models.
-
-## 4.3 Event invitation aggregate and counting rules
-
-```ts
-interface EventInvitation {
-  weddingId: Id;
-  invitationId: Id;
-  eventId: Id;
-  maxAttendees: number;        // integer >= 1
-  status: 'active' | 'revoked';
-  rsvp: {
-    response: 'pending' | 'accepted' | 'declined';
-    attendeeCount: number;     // 0 ... maxAttendees
-    version: number;
-    updatedAt?: Date;
-  };
-  checkIn: {
-    attendeeCount: number;     // 0 ... maxAttendees
-    version: number;
-    updatedAt?: Date;
-  };
-  qrTokenHash: string;
-}
-```
-
-**Invited capacity**, **RSVP expected count**, and **actual checked-in count** are independent. A family may be invited for four, RSVP three, and check in two. A family may have different capacities across events. Declining sets RSVP count to zero; editing is allowed while the invitation/RSVP window is open. The absence of guest contact information does not block manually shared invitations.
-
-**RSVP concurrent update:** require `expectedVersion`, check current token/event authorization and capacity, then perform conditional atomic update on `eventInvitations` with `(id, rsvp.version, status)` filter. If the filter fails, return HTTP `409 RSVP_VERSION_CONFLICT` and the current state on a subsequent read. Multi-document audit/job generation uses a transaction or a reliable outbox mechanism when these side effects must be committed together.
-
-**Check-in concurrency:** after QR resolution, the authenticated operator confirms arrival count and supplies an idempotency `requestId`. In one transaction, insert a unique `(eventInvitationId, requestId)` operation, conditionally update `checkIn.attendeeCount` if resulting total is <= allowed capacity, and record an audit event. A duplicate request returns its original result. A second *legitimate* arrival uses a new request ID; simple rescanning without confirmation never increments. Corrections require authorized operator action and negative deltas with nonnegative lower bound.
-
-**Double-counting guard:** for each event, the same identified guest must not be simultaneously active in two overlapping individual/family invitations; maintain a server-checked unique invitation participation mapping as appropriate when named members are linked to a group. For unnamed +1 attendees, invitation capacity is the tracking authority. This is a domain invariant, not merely a frontend warning.
-
-## 4.4 Website design state
-
-```ts
-interface WebsitePresentation {
-  theme: 'royal-elegant' | 'modern-minimal' | 'traditional-indian';
-  colors: Record<string, string>;
-  sections: Array<{ id: string; visible: boolean; order: number; content: object }>;
-}
-interface WeddingWebsite {
-  weddingId: Id;
-  slugNormalized: string;
-  status: 'draft' | 'published' | 'unpublished';
-  draft: WebsitePresentation;
-  published?: WebsitePresentation;
-  draftRevision: number;
-  publishedRevision?: number;
-  publishedAt?: Date;
-}
-```
-
-The current published presentation is a snapshot; updates to theme, section ordering and text require publication. Public event dates/venues, approved announcements and allowed streams are loaded from `events` at read time, with explicit cache invalidation when operational data changes. Hiding an RSVP section must not disable the underlying invitation route. Unpublishing the public wedding page does not automatically revoke invitations or galleries. Slug changes are controlled, with old-slug redirect records where appropriate so existing links do not break.
-
-## 4.5 Primary indexes
-
-| Collection | Index / constraint |
-|---|---|
-| memberships | Partial unique `{ userId: 1 }` when `status: 'active'` |
-| memberships | Partial unique `{ weddingId: 1, role: 1 }` for active Bride/Groom slots |
-| membershipInvitations | Unique `tokenHash`; `(weddingId, status, expiresAt)` |
-| events | `(weddingId, startAt)` |
-| tasks | `(weddingId, status, dueAt)`; `(weddingId, assignedTo, status)` |
-| expenses | `(weddingId, paidAt)`; `(weddingId, eventId, paidAt)` |
-| guests | `(weddingId, guestGroupId)`; searchable normalized name |
-| invitations | Unique `accessTokenHash` |
-| eventInvitations | Unique `(weddingId, invitationId, eventId)`; unique `qrTokenHash` |
-| checkInOperations | Unique `(eventInvitationId, requestId)` |
-| weddingWebsites | Unique `weddingId`, unique `slugNormalized` |
-| galleries/photos | `(weddingId, eventId)` and `(weddingId, galleryId, state)` |
-| jobs | Unique `idempotencyKey`; `(status, runAt, leaseUntil)` |
-| auditLogs | `(weddingId, at)`; indexed retention/archive fields |
-
-Create indexes through controlled migration/setup scripts, not every application startup. Verify partial-index filter correctness with the deployment's MongoDB version. Do not infer access authorization from successful lookup of an opaque record ID.
-
-# 5. API architecture and contract conventions
-
-## 5.1 Transport choices
-
-Use Next.js **Server Components** for initial authorized reads, **Server Actions** for forms and mutations convenient within the app, and **Route Handlers** for explicit HTTP entry points (guest token exchange, RSVP, QR check-in, S3 grants, SES event callbacks, health checks). All call the same application services. Explicit APIs use `/api/v1` except Better Auth's `/api/auth/[...all]` integration.
-
-**Request invariants:** Zod validation; server-resolved identity/tenant; bound IDs; HTTP method restrictions; request size and rate limits; no untrusted user-supplied `weddingId` as authority; idempotency key on at-least-once actions; domain error mapping. **Response:** curated DTOs, UTC timestamps in ISO 8601, no password hashes/token hashes/private storage keys, paginated large lists.
-
-## 5.2 Resource endpoint inventory
-
-| Owner | Example routes and verbs | Access |
-|---|---|---|
-| Auth | `/api/auth/[...all]` | Better Auth-managed |
-| Weddings | `POST /api/v1/weddings`; `GET/PATCH /api/v1/weddings/current` | Authenticated admin |
-| Memberships | `GET /api/v1/memberships`; `POST /api/v1/membership-invitations`; `POST /api/v1/membership-invitations/accept`; `DELETE /api/v1/memberships/:id` | Admin for management; valid invite for accept |
-| Events | `GET/POST /api/v1/events`; `GET/PATCH /api/v1/events/:id`; `POST /api/v1/events/:id/cancel` | Admin/organizer |
-| Dashboard | `GET /api/v1/dashboards/planning` | Admin/organizer |
-| Tasks | `GET/POST /api/v1/tasks`; `PATCH /api/v1/tasks/:id`; `POST /api/v1/tasks/:id/complete`; `POST /api/v1/tasks/:id/reopen` | Admin/organizer |
-| Expenses | `GET/POST /api/v1/expenses`; `PATCH /api/v1/expenses/:id`; `GET /api/v1/expenses/summary` | Admin/organizer |
-| Vendors | `GET/POST /api/v1/vendors`; `PATCH /api/v1/vendors/:id`; `POST /api/v1/vendors/:id/archive` | Admin/organizer |
-| Guests/groups | `GET/POST /api/v1/guests`; `GET/POST /api/v1/guest-groups` | Admin/organizer |
-| Invitations | `POST /api/v1/invitations`; `POST /api/v1/invitations/:id/send`; `POST /api/v1/invitations/:id/revoke` | Admin/organizer |
-| Guest access | `POST /api/v1/guest-access/exchange`; `GET /api/v1/guest-access/invitation`; `PUT /api/v1/guest-access/event-invitations/:id/rsvp` | Valid guest token/session |
-| Notifications | `GET /api/v1/notifications`; `PATCH /api/v1/notifications/:id/read` | Authenticated member |
-| Public site | `GET /api/v1/public/weddings/:slug`; Next.js `/w/[slug]` | Public DTO only |
-| Galleries | `GET /api/v1/galleries`; `POST /api/v1/media/uploads/authorize`; `POST /api/v1/media/uploads/complete`; `POST /api/v1/photos/:id/publish`; `GET /api/v1/photos/:id/download` | Scope-dependent |
-| Check-in | `POST /api/v1/check-ins/resolve`; `POST /api/v1/check-ins/confirm`; `POST /api/v1/check-ins/correct` | Admin/organizer |
-| Wedding-day | `GET /api/v1/dashboards/wedding-day` | Admin/organizer |
-| Website builder | `GET/PATCH /api/v1/website/draft`; `POST /api/v1/website/publish`; `POST /api/v1/website/unpublish`; `PATCH /api/v1/website/slug` | Admin |
-| Platform | `GET /api/health/live`; `GET /api/health/ready` | Minimal public liveness / restricted readiness |
-
-All listed routes are **contract targets**; not every server-side query needs a corresponding browser API. Event YouTube URL updates are part of EventService, not a custom streaming backend. Dashboard endpoints are read-only projections, not authoritative data stores.
-
-## 5.3 Example contracts
-
-**Create event**
-
-```http
-POST /api/v1/events
-Cookie: <authenticated session>
-Content-Type: application/json
-
-{
-  "title": "Reception",
-  "startAt": "2027-02-04T14:00:00.000Z",
-  "endAt": "2027-02-04T18:00:00.000Z",
-  "venue": { "name": "Example Hall", "address": "Ahmedabad, Gujarat, India" },
-  "publicVisible": true
-}
-```
-
-Server gets `weddingId` from active membership; response: `201 {"data":{"id":"evt_...", "title":"Reception", ...}}`. Client-supplied `weddingId` is ignored/rejected.
-
-**Submit guest RSVP**
-
-```http
-PUT /api/v1/guest-access/event-invitations/:id/rsvp
-Cookie: <scoped guest session>
-Content-Type: application/json
-
-{"response":"accepted","attendeeCount":3,"expectedVersion":2}
-```
-
-Server requires event eligibility, open editing window and 0 <= count <= max. `200` returns current `rsvp` DTO and new version; stale input -> `409 RSVP_VERSION_CONFLICT`; invalid invitation -> safe `401/403/404`, with no leaked guest data.
-
-**Confirm check-in**
-
-```http
-POST /api/v1/check-ins/confirm
-Cookie: <authenticated organizer session>
-Idempotency-Key: <UUID for this confirmation>
-Content-Type: application/json
-
-{"eventInvitationId":"...","delta":2}
-```
-
-`200` returns updated checked-in total; repeated identical idempotency key returns original result. Exceeding capacity -> `409 ATTENDANCE_CAPACITY_EXCEEDED`. A scan alone calls `resolve`, not `confirm`.
-
-**Authorize upload**
-
-```http
-POST /api/v1/media/uploads/authorize
-Cookie: <authorized member or restricted photographer session>
-Content-Type: application/json
-
-{"galleryId":"...","contentType":"image/jpeg","sizeBytes":8250100}
-```
-
-Returns an upload session ID, unique object key implicitly owned by the server, and an expiring presigned POST policy (with content-length-range) or equivalent authorized upload grant. After browser upload, `complete` verifies the object and queues validation; it does **not** publish the photo.
-
-## 5.4 Error taxonomy
-
-| HTTP | Code / meaning |
-|---|---|
-| 400 | `VALIDATION_ERROR` for malformed input |
-| 401 | `UNAUTHENTICATED` or `INVALID_GUEST_ACCESS` |
-| 403 | `FORBIDDEN` (authenticated but insufficient capability) |
-| 404 | `NOT_FOUND` (including deliberately masked cross-tenant IDs) |
-| 409 | `RSVP_VERSION_CONFLICT`, `ATTENDANCE_CAPACITY_EXCEEDED`, `ADMIN_SLOT_OCCUPIED` |
-| 413 | `UPLOAD_TOO_LARGE` |
-| 429 | `RATE_LIMITED` |
-| 503 | `SERVICE_UNAVAILABLE` / temporary Atlas or storage outage |
-
-Error envelope: `{ "error": { "code": "...", "message": "...", "requestId": "..." } }`. Return useful validation details without leaking private fields, token existence, traces or MongoDB errors.
-
-# 6. Critical workflow specifications
-
-## 6.1 Wedding creation and administrator onboarding
-
-Authenticated initial user creates wedding and Bride or Groom slot in a transaction. The other slot is vacant until invite acceptance. Membership invitation has hashed one-use token, expiration and role claim. Acceptance verifies email and available slot, then conditionally creates membership. Concurrent acceptance cannot produce a third admin. Existing users with another active wedding cannot accept. Lost-account recovery is an audited manual verified support process; never automatically grant a third permanent role.
-
-## 6.2 Organizer lifecycle
-
-Invite -> email job -> account verification/sign-in -> membership acceptance -> operational access. On removal, mark membership revoked and invalidate usable authorization immediately; retain tasks, expense payer snapshots and audit history. Assigned pending tasks are unassigned or flagged for reassignment. Do not cascade-delete records authored by that organizer.
-
-## 6.3 Event change and notification
-
-Change event status, venue, date or time -> validate -> update event -> invalidate cached public event data -> write notification intent (transactional outbox when required) -> schedule/send appropriate email. Reminder worker checks latest event revision and current recipient eligibility before delivery. Cancelled events reject new check-ins and should not send stale invitations/reminders. Existing RSVP history is preserved unless an authorized explicit reset operation is implemented.
-
-## 6.4 Expense consistency
-
-An expense represents **actual paid money**. One payer, one payment amount, optional event/vendor and receipt. Multiple installments are separate payment records; no planned installment schedule/budget feature. Totals derive from non-void records; correction/void operations create audit records and use clear statuses. Never lose historical payer information when a membership is revoked.
-
-## 6.5 Wedding website publication and privacy
-
-Admin edits `draft` and previews. `publish` atomically copies a validated draft revision to `published` and sets publication state; organizer cannot call publish. Public route `/w/[slug]` resolves published presentation plus *currently public* event data and announcements. Private gallery and RSVP endpoints require guest access regardless of whether the section is hidden. Public website unpublishing does not revoke private invitation functionality. Theme selection changes appearance only, not features or data. Avoid cache bleeding between wedding slugs or guest sessions.
-
-## 6.6 Photographer photo upload
-
-Restricted upload token -> validate grant scope/rate/size/type -> create `uploadSession` and unique private S3 key -> browser uploads using presigned POST -> completion endpoint verifies actual object metadata -> job validates content signature/image decode and produces preview using Sharp -> mark ready/unpublished -> organizer/admin publishes -> authorized guests may view/download. Never trust declared MIME alone; no direct public ACLs or permanent private media URLs. Clean abandoned sessions and S3 multipart remnants.
-
-## 6.7 QR check-in and degraded operation
-
-Scanner requires admin/organizer session and selects current event. QR `resolve` displays eligible group and current count but does not mutate. Operator confirms incremental arriving headcount with unique request ID; atomic capacity guard + idempotency. Two concurrent scanners cannot over-count. On camera failure use authenticated manual name/record lookup. On internet failure use an **external manual roster** and reconcile only after reconnecting; real offline sync is excluded from the pilot. Venue operations need a printed/downloadable roster before the event without creating a new transportation/check-in module.
-
-# 7. Background jobs and email reliability
-
-A **MongoDB durable queue** runs in the existing Atlas database. Web requests only persist job intent; a separate worker process claims and executes jobs. No critical email is implemented as an unawaited fire-and-forget function in the Next.js request lifecycle.
-
-## 7.1 Job state and algorithm
-
-States: `pending -> processing -> completed`; retry failure returns to `pending` with future `runAt`; exhausted attempts become `dead`, with alert and manual recovery. Each job has `idempotencyKey`, `attempts`, `maxAttempts`, `runAt`, `lockedBy`, `leaseUntil`, minimal payload and last error summary. Worker uses atomic `findOneAndUpdate` to claim an eligible job, with a bounded lease and heartbeat for long photo-processing jobs. Claim only jobs due, or abandoned after lease expiry. Use exponential retry backoff with jitter; re-check live event/token/recipient state before side effects.
-
-**Durability guarantee:** At-least-once attempt, **not** exactly-once execution. SES may accept a message just before the worker crashes without a durable acknowledgement, resulting in a possible duplicate on retry. Use delivery records and deduplication where possible, recognize residual uncertainty, and do not claim perfect exactly-once external email delivery.
-
-**Atomic write + notification:** In the same MongoDB transaction, save critical domain change plus an outbox/job intent when needed. Perform SES calls only after commit. On worker restart, outstanding jobs remain recoverable. Avoid using TTL deletion timers as the reminder scheduler; TTL is for eventual cleanup only.
-
-## 7.2 Job types
-
-| Job | Producer | Consumer action |
-|---|---|---|
-| `SEND_INVITATION_EMAIL` | Invitations | SES template with secure link |
-| `SEND_ACCOUNT_EMAIL` | Auth workflows | Verification/reset email |
-| `SEND_TASK_REMINDER` | Tasks/scheduler | Recheck assignment and due time; notify member |
-| `SEND_EVENT_REMINDER` | Event/scheduler | Recheck current event and recipients |
-| `SEND_RSVP_REMINDER` | Invitations/scheduler | Recheck pending responses and email availability |
-| `SEND_EVENT_CHANGE` | EventService | Notify affected event invitees |
-| `PROCESS_PHOTO` | Upload completion | Validate and generate S3 thumbnail variants |
-| `CLEAN_UPLOAD_SESSION` | Scheduled sweep | Remove incomplete uploads and metadata |
-
-**SES configuration:** Verified sending identity, DKIM and SPF/DMARC, production access (sandbox removal), email suppression/bounce/complaint handling and delivery event recording. SES configuration sets plus SNS notifications are an optional feedback integration; if not implemented at pilot launch, operational metrics and provider failure handling must still satisfy the release checklist. Use an EC2 IAM role, not embedded AWS access keys.
-
-# 8. Storage, privacy and media delivery
-
-## 8.1 S3 layout
-
-Suggested logical prefixes (not authorization boundaries by themselves):
+Conceptually:
 
 ```text
-s3://easymarriage-media-prod/
-  weddings/<weddingId>/website/...
-  weddings/<weddingId>/gallery/<galleryId>/original/...
-  weddings/<weddingId>/gallery/<galleryId>/thumb/...
-  weddings/<weddingId>/receipts/...
-  temporary/uploads/<uploadSessionId>/...
+Application
+
+├── Auth
+├── Wedding
+├── Wedding Members
+├── Events
+├── Tasks
+├── Guests
+├── Invitations
+├── Expenses
+├── Vendors
+├── Wedding Website
+├── Gallery
+├── Livestream
+└── Email
 ```
 
-Use globally unique object keys, a private bucket and S3 Block Public Access. Scope the EC2 instance role to required bucket prefixes/actions. Separate production and development buckets or distinct accounts/configurations. For uploads, issue short-lived presigned POSTs with size restriction where feasible; verify the final stored object's content, size, owner and key. Presigned download URLs are bearer capabilities, can be reshared until expiry, and should have short lifetimes.
+Each module should own its business logic.
 
-## 8.2 Media access policy
-
-| Media | Allowed access | Delivery |
-|---|---|---|
-| Website published hero/story image | Public after publication | Application-mediated/cached; no unrestricted bucket ACL |
-| Unpublished website assets | Admin only | Signed, authorized preview |
-| Event gallery thumbnail | Admin/organizer and invited guest for that event | Authorized short-lived URL/proxy |
-| Original gallery photo | Same authorized event scope | Authorized short-lived S3 URL |
-| Expense receipt | Active admin/organizer of same wedding | Authorized short-lived URL |
-| Pending photo | Uploader with grant + management users only | Not visible to guests |
-
-Public presentation cache must be invalidated on publication/unpublication. Public images already stored by a viewer/browser or intermediate cache may persist; unpublishing is not retroactive removal from users' devices. No CloudFront required for pilot; add later if traffic and delivery demand it.
-
-## 8.3 Limits and privacy rules
-
-Proposed **configurable launch defaults**, subject to pilot benchmarking: JPEG/PNG/WebP input, 20 MiB per photo initially, at most 10 concurrent uploads per uploader, 1–5 MiB receipts, and capped photo-processing concurrency (1–2 tasks on 4–8 GiB EC2). Exact quotas per wedding and retention/delete periods are launch configuration decisions, not new PRD modules. Do not promise unlimited S3 storage or lossless availability until costs and limits are tested.
-
-Minimize retained guest contact information; protect receipts and gallery data; apply appropriate user-facing notices, photo sharing expectations, removal workflows and applicable Indian data-protection requirements. Document archival/deletion policy **before** use with real weddings; default product behavior is no surprise automatic wedding deletion. Support confirmed manual/archive deletion requests with audit and restoration considerations.
-
-# 9. Rendering, cache and interactive UX
-
-- **Server Components:** published wedding pages, guest invitation landing, event details and initial authenticated dashboard reads.
-- **Client Components:** RSVP controls, task actions, website drag/drop editor (keyboard alternative), camera QR scanner and upload progress.
-- **Cacheable:** public website presentation and public event content by slug, with explicit invalidation on publish/event updates.
-- **Not public-cacheable:** session-protected data, invitee-specific RSVP, gallery authorization, check-in and expenses. Set appropriate `Cache-Control: private, no-store` for bearer/session views.
-- **Polling:** wedding-day dashboard refresh approximately every 10–15 seconds initially. QR scan confirms immediately on request; no WebSocket server is required.
-- **SEO:** public published website receives metadata and canonical URL, but personalized private invitation routes must not be indexed.
-
-Use shared section schema for Royal Elegant, Modern Minimal and Traditional Indian themes. Theme-specific components/styles must not duplicate source business data. Reordering supports keyboard access. YouTube embeddings follow event visibility, but invite-only embedding is not a guarantee that an unlisted YouTube URL cannot be shared outside EasyMarriage.
-
-# 10. EC2, Docker Compose and NGINX deployment design
-
-## 10.1 AWS infrastructure
-
-- One EC2 Linux instance (preferred initial region `ap-south-1`, subject to Atlas/S3 region availability and cost).
-- Candidate capacity 2 vCPU / 4–8 GiB memory; tune after load tests and Sharp memory measurement.
-- EBS root volume sized for OS, images and logs; no persistent database or media stored on EC2.
-- Static outbound address / Elastic IP if needed for Atlas access-list stability (public IPv4 is billable).
-- AWS security group: public 443; optional 80 for certificate issuance/redirect; no public TCP 3000, worker, database or remote admin port.
-- Administrative access via SSM Session Manager; enable role-based instance authentication and patch OS/container base images.
-- EC2 instance profile with least-privilege S3 read/write to specific paths, SES sending and parameter read permissions.
-- MongoDB Atlas TLS connection and restricted IP access list; never use `0.0.0.0/0` for production Atlas ingress.
-
-## 10.2 Docker Compose services
-
-| Service | Image/process | Exposed ports / dependencies |
-|---|---|---|
-| `nginx` | NGINX + TLS config | Host 80/443 -> internal `web:3000` |
-| `web` | Next.js `standalone` Node.js build | Internal 3000; no host binding; needs Atlas/S3/SES configuration |
-| `worker` | Built from same codebase, worker entrypoint | No inbound port; accesses Atlas, S3, SES |
-
-Use internal Docker network, restart policies, log rotation and Docker health checks. Keep `web` and `worker` image versions coordinated; using the same Git revision reduces job schema drift. Worker build must include its runtime dependencies and compiled code (Next.js standalone output alone does not automatically package an unrelated worker entrypoint). Never place AWS credentials in images. Supply secrets securely at runtime; protect Compose env files and enforce restrictive file permissions.
-
-## 10.3 NGINX configuration contract
-
-- Terminate TLS with a valid certificate and automated renewal (proposed Let's Encrypt/Certbot).
-- Redirect HTTP to HTTPS and preserve canonical `Host`, `X-Forwarded-For` and `X-Forwarded-Proto` headers.
-- Proxy **all** Next.js page and API paths—including `/w/...`, `/i/...`, `/_next/...` and `/api/...`—to `web:3000`; do **not** use SPA `try_files ... /index.html` or Next.js static export.
-- Disable proxy buffering for streaming routes as required by the pinned Next.js version; configure timeouts and request limits.
-- Redact tokens in URL-based invitation routes from access logging; deny accidental exposure of env files and internal health details.
-- Gallery binaries use direct authorized S3 transfer, not large payload streaming through NGINX/Next.js.
-
-**Failure mode to avoid:** Refreshing a dynamic Next.js route returning NGINX 404 because NGINX was configured to serve local static files. All application paths must proxy to Next.js.
-
-## 10.4 Manual releases (CI/CD intentionally excluded)
-
-1. Review changes, record release tag and produce a versioned image from tested source.
-2. Run typecheck, lint, unit tests, integration tests and schema/index checks manually (document checklist).
-3. Build tagged production web and worker images; export/push or build on EC2 as available.
-4. Back up database according to policy and verify schema compatibility.
-5. Copy approved configuration through secure channel; never commit production secrets.
-6. `docker compose up -d` with the new image tag; check `/api/health/ready`, logs, auth, guest and worker smoke tests.
-7. On failure, restore previous image tag; roll back data only with an explicit compatible migration/recovery plan.
-8. Avoid deployments during active wedding arrival windows. Single-EC2 manual upgrades may have downtime.
-
-Maintain a release runbook with `docker compose ps`, `docker compose logs`, service restart, certificate renewal, disk cleanup and EC2 replacement. No Github Actions, ECR requirement, blue-green system or build pipeline is introduced for the pilot.
-
-# 11. Observability, backup and disaster recovery
-
-**Monitoring defaults:** CloudWatch for EC2/container/system/application logs and alarms, with structured `requestId`, `weddingId` (internal ID only), module and safe error code. Do not log credentials, names/phone lists, private invitation URL tokens or presigned S3 URLs. Monitor p95 latency, 5xx errors, Atlas connectivity, worker heartbeat, pending job age, dead jobs, SES failures, disk and memory, photo-processing errors, RSVP/check-in conflict counts.
-
-**Backups:** Use Atlas backup/recovery capabilities appropriate to the chosen tier (do not assume free/shared tier supports desired point-in-time restore); test restoration into a separate environment. S3 bucket versioning and appropriate lifecycle/deletion safeguards where cost and privacy policy permit. Store app configuration and recovery steps securely outside the EC2 instance. Use Git version control for source; do not confuse a local EBS snapshot with Atlas/S3 backup.
-
-**Pilot recovery objectives:** Proposed planning targets—restore application compute within **4 hours** when Atlas/S3 are healthy; choose a database RPO consistent with actual Atlas backup schedule, ideally substantially under 24 hours. These are *test targets*, not contractual guarantees. A single EC2 instance is not HA. During prolonged outages, venue staff must use a manually prepared check-in roster and reconcile later. No built-in offline sync is added.
-
-**Failure table**
-
-| Failure | Expected behavior / runbook |
-|---|---|
-| EC2 reboot/failure | Atlas jobs and S3 data persist; restore Compose on EC2; expect app outage |
-| Web container crash | Docker restarts; NGINX 502 until ready; alert |
-| Worker crash | Lease expires; job becomes claimable; monitor duplicates/retries |
-| Atlas outage | Safe 503/controlled failure; no fake success; retry bounded operations |
-| SES outage | Persist pending email job; backoff and alert; invite record remains |
-| S3 upload interruption | Upload session stays pending; retry/cleanup; no published broken photo |
-| QR scanning camera unavailable | Manual authenticated lookup and confirm |
-| Internet unavailable at venue | External manual attendance sheet, later reconciliation |
-| Draft changed during publish | Revision check prevents unintended stale publication |
-| Organizer revoked mid-session | Active membership check denies future protected actions |
-
-# 12. Security and privacy review checklist
-
-- [ ] TLS/NGINX hardening; non-public web/worker ports; secure headers; controlled secrets.
-- [ ] Auth library pinned; login/password-reset/verification and revocation tested.
-- [ ] Tenant IDOR tests on **every** domain entity, including media and nested IDs.
-- [ ] Two-admin slot concurrent acceptance and verified recovery tested.
-- [ ] Guest, QR and photographer credentials have separate scopes; hash stored tokens.
-- [ ] No raw token in NGINX/Next.js logs or third-party analytics/referrer.
-- [ ] Origin/CSRF protection on session-based mutations; input validation and output encoding.
-- [ ] Rate limiting backed by shared durable state where security matters (not worker-local memory alone).
-- [ ] File validation by content/signature, size caps, image decoder safety and private S3 permissions.
-- [ ] No cross-wedding photo downloads; short-lived signed URLs.
-- [ ] Atlas least-privilege credentials, TLS, restricted ingress and tested backups.
-- [ ] Audit privileged actions, revocations, invitation changes, RSVP, check-in corrections and expense changes.
-- [ ] Data notices, deletion/retention process and photo visibility clearly communicated.
-
-# 13. Quality attributes and performance verification
-
-The PRD targets remain guiding objectives: typical authorized API reads p95 < 500 ms under a defined load, public LCP p75 < 2.5 seconds on representative mobile networks and QR confirmation around 2 seconds under normal connectivity. Validate by measuring the **pilot load scenarios** in Section 1.2, including 20–50 concurrent RSVP attempts, 10–20 scanners, concurrent gallery uploads and worker photo processing. Test CPU, memory, network egress and Atlas pool saturation; do not treat an unbenchmarked EC2 size as guaranteed.
-
-## 13.1 Required automated tests
-
-**Unit:** capability matrix, money totals, RSVP count bounds/version checks, token hashing, publication transitions, job retry and lease logic, check-in capacity guards.
-
-**Integration:** Better Auth membership lookup, database uniqueness/transactions, guest invitation redemption, S3 upload completion, SES retry/intents, cache invalidation and full API contract validation.
-
-**End-to-end:** register/create wedding/invite second admin; invite organizer; add event/tasks/vendors/expenses; invite family and RSVP differently per event; publish website; exercise private gallery; scan and partially check in family; upload/photo review/download; remove organizer and ensure historical records remain.
-
-**Adversarial:** crossing wedding IDs, duplicate concurrent admin acceptance, QR replay, two scanners at once, RSVP races, oversized/malicious image, expired/revoked links, stale reminder jobs, worker crash after SES accepted, unpublish vs active guest invitation, direct S3 object access.
-
-## 13.2 Pilot acceptance gates
-
-- All 19 approved module acceptance criteria satisfied.
-- No known critical/high security issues; wedding isolation verified at API and media layers.
-- RSVP and QR counts accurate under concurrent test load.
-- Image uploads validated and unpublished until approval; originals private.
-- Publishing and theme switching preserve content and protect draft changes.
-- Invitations/recovery/reminders have monitored failure handling.
-- Successful Atlas restore test; deployment rollback rehearsal; worker restart rehearsal.
-- HTTPS, NGINX refresh routing, CloudWatch alarms and IAM permissions verified.
-- Privacy/retention notices, operations support and venue manual fallback ready.
-- Controlled pilot wedding workflow successfully completed before broad availability.
-
-# 14. Implementation roadmap and dependency order
-
-| Phase | Technical milestone | Modules |
-|---|---|---|
-| P1 | Repo, Next.js, auth integration, Atlas connection, membership isolation, NGINX/Compose dev skeleton | M01–M03, M18 foundation |
-| P2 | Events, tasks, expenses, vendors; query services and indexes | M04–M08 |
-| P3 | Guest/group model, invitations, per-event eligibility, RSVP, guest token session, email sending | M09–M13 foundations |
-| P4 | Shared website sections/themes, draft/preview/publish, public dynamic event projection | M13, M19 |
-| P5 | QR check-in, wedding-day projections, S3 media, photo processing, YouTube embed | M14–M17 |
-| P6 | Durable reminders, failure handling, security, tests, monitoring, backup/restore, pilot release | M12, M18 hardening |
-
-Basic email for verification, organizer onboarding and guest invitations must exist earlier than P6. Each phase uses tests and access-control checks; the phases do **not** remove any MVP module.
-
-# 15. Repository structure and coding conventions
+For example:
 
 ```text
-easymarriage/
-  src/
-    app/
-      (auth)/                # sign-in, signup, recovery
-      (dashboard)/           # authenticated planning UI
-      w/[slug]/              # published wedding website
-      i/[token]/             # guest link exchange/redirect
-      guest/                 # scoped tokenless guest experience
-      api/auth/[...all]/     # Better Auth integration
-      api/v1/                # external/browser endpoints
-    modules/
-      weddings/ memberships/ events/ tasks/ expenses/
-      vendors/ guests/ invitations/ rsvp/ check-in/
-      galleries/ website/ notifications/ dashboards/
-    infrastructure/
-      auth/ database/ jobs/ storage/ email/ logging/
-    shared/
-      validation/ authorization/ errors/ dto/ types/
-    components/
-    workers/
-      main.ts
-      handlers/
-  docker/
-    nginx/
-  scripts/
-    migrate-indexes.ts
-    seed-development.ts
-  tests/
-    unit/ integration/ e2e/
-  Dockerfile
-  compose.yaml
-  next.config.ts
-  package.json
+Guests
+
+API Layer
+   ↓
+Guest Validation
+   ↓
+Guest Service
+   ↓
+Guest Persistence
+   ↓
+MongoDB
 ```
 
-Within a substantial module, use `*.service.ts` (business operations), `*.repository.ts` (persistence), `*.schema.ts` (Mongoose), `*.validation.ts` (Zod), `*.permissions.ts`, and `*.types.ts` where justified. No requirement to create empty files. Prefer explicit module APIs; prohibit direct imports of another module's persistence schema except via approved shared interfaces. Pin package versions, use typechecking/linting, validate environment config on startup, use structured errors and assign correlation IDs.
+API route handlers should remain thin.
 
-# 16. Open implementation parameters and change control
+They should primarily:
 
-These are **not unresolved feature requests**; they are numerical or provider settings set during provisioning and validated before accepting real weddings:
+1. Parse request
+2. Authenticate user where required
+3. Validate request
+4. Call business service
+5. Return HTTP response
 
-| Parameter | Initial direction / acceptance prerequisite |
-|---|---|
-| Domain name | Configurable; purchase/confirm DNS before real SES/HTTPS setup |
-| Region | Prefer Mumbai if Atlas/S3/EC2 availability and costs permit |
-| EC2 size | Benchmark 2 vCPU, 4–8 GiB candidate |
-| Atlas tier | Must support chosen transaction/index/backup requirements; validate current plan |
-| Photo format/size/quota | Pilot configurable caps; publish exact limits in organizer UI |
-| SES identity | Verify domain, obtain production sending access, configure feedback |
-| App session TTL | Seven-day proposal; confirm after auth library integration |
-| Guest token/QR TTL | Set secure, wedding-appropriate lifetimes and explicit revoke paths |
-| Retention/archival | Publish privacy-aligned policy before production personal data |
-| Atlas RPO / EC2 RTO | Set tested operational objectives and document limitations |
-| Total monthly infrastructure budget | Set monitoring/alerts and maximum acceptable monthly spend |
+Business logic should not become embedded inside individual route files.
 
-**Architecture change control:** Explicit user selections (single EC2, Compose, NGINX, Atlas, S3, Next.js, Mongo job queue, no CI/CD) are binding design inputs. Implementation defaults may be refined after documented testing, but the 19 PRD modules and exclusions are fixed unless a separate scope change is authorized. This SDD is implementation-ready as a baseline, subject to the launch parameters above and a technical review of the actual dependency versions.
+---
 
-# Appendix A. Engineering acceptance examples
+# 7. Application Surfaces
 
-| Case | Expected result |
-|---|---|
-| RSVP simultaneous versions | One write succeeds; other receives 409, not silent overwrite |
-| Duplicate QR confirmation with same request ID | Original result returned; count unchanged |
-| Two legitimate partial family arrivals | Count increments without exceeding max |
-| Revoked organizer refreshes dashboard | Protected data denied |
-| Guest guesses other eventInvitation ID | No private eligibility or RSVP data disclosed |
-| Event venue changes after website publication | Public event detail reflects current venue; draft theme unchanged |
-| Unpublish wedding website | Public page hidden; private invitation behavior remains independent |
-| Removed organizer paid an expense | Amount/payer snapshot/audit record remain intact |
-| Photo upload interrupted | Photo remains unpublished, cleanup eligible |
-| Worker dies mid-reminder | Job lease eventually expires and is eligible for safe retry |
-| Dynamic `/w/:slug` browser refresh | NGINX proxies to Next.js; no static-SPA 404 |
+The product has three fundamentally different application surfaces.
 
-# Appendix B. Official reference documentation
+---
 
-These references are design guidance, not a substitute for pinning and validating actual package versions at implementation time.
+## 7.1 Private Wedding Dashboard
 
-1. Next.js, *Self-Hosting*: https://nextjs.org/docs/app/guides/self-hosting
-2. Next.js, *Getting Started / Deploying*: https://nextjs.org/docs/app/getting-started/deploying
-3. Better Auth, *Next.js integration*: https://better-auth.com/docs/integrations/next
-4. Better Auth, *MongoDB adapter*: https://better-auth.com/docs/adapters/mongo
-5. MongoDB, *Unique indexes*: https://www.mongodb.com/docs/manual/core/index-unique/
-6. MongoDB, *Transactions*: https://www.mongodb.com/docs/manual/core/transactions/
-7. AWS, *S3 Block Public Access*: https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html
-8. AWS, *SES Production Access*: https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html
-9. AWS, *SES Configuration Sets*: https://docs.aws.amazon.com/ses/latest/dg/using-configuration-sets.html
+Example:
 
-**End of EasyMarriage SDD v1.0.**
+```text
+/app/*
+```
+
+Requires authenticated Wedding Member access.
+
+Includes:
+
+- Dashboard
+- Events
+- Tasks
+- Guests
+- Invitations
+- RSVP management
+- Expenses
+- Vendors
+- Wedding website configuration
+- Photo management
+- Livestream
+- Settings
+- Wedding Members
+
+---
+
+## 7.2 Public Wedding Website
+
+Example:
+
+```text
+/w/akshay-princi-14022027
+```
+
+Does not require authentication.
+
+Contains intentionally public wedding information configured by Wedding Members.
+
+Possible sections:
+
+- Couple information
+- Wedding date
+- Events
+- Venues
+- Gallery
+- Livestream
+
+---
+
+## 7.3 Token-Protected Guest Experience
+
+Examples:
+
+```text
+/invite/:token
+
+/gallery/:token
+```
+
+No account or login required.
+
+Access is controlled by possession of an unpredictable secret token.
+
+These pages include:
+
+### Invitation
+
+- Guest-specific invitation
+- Invited events
+- RSVP
+
+### Gallery
+
+- View wedding photos
+- Upload wedding photos
+
+---
+
+# 8. Authentication Architecture
+
+EasyMarriage uses Better Auth for email/password authentication through the Next.js catch-all handler at `/api/auth/[...all]`. Better Auth uses its official MongoDB adapter.
+
+---
+
+## 8.1 Signup Flow
+
+```text
+User
+ │
+ ▼
+POST /api/auth/sign-up/email
+ │
+ ▼
+Validate Input
+ │
+ ▼
+Better Auth Creates Account and Sends Verification Link
+ │
+ ▼
+Verify Email
+ │
+ ▼
+Sign In Through Better Auth
+ │
+ ▼
+Create Session and Set Cookie
+ │
+ ▼
+Create Wedding / Join Wedding
+```
+
+A newly registered member must verify their email before they can sign in. Local development uses the existing `.auth-mail/` outbox. The production design sends verification through Resend.
+
+---
+
+# 9. Password Security
+
+Passwords must never be stored directly.
+
+Better Auth hashes passwords and stores the credential through its MongoDB adapter.
+
+Conceptually:
+
+```text
+Plain Password
+      ↓
+Better Auth Password Hashing
+      ↓
+Better Auth Credential Account in MongoDB
+```
+
+Authentication code should never implement cryptographic primitives manually.
+
+---
+
+# 10. Session Architecture
+
+Better Auth manages database-backed sessions and session cookies.
+
+Conceptually:
+
+```text
+Login
+  ↓
+Create Session
+  ↓
+Store session in MongoDB
+  ↓
+Set Better Auth session cookie
+```
+
+Session metadata may include:
+
+```text
+sessionId
+userId
+createdAt
+expiresAt
+```
+
+Browser cookie should use appropriate protections such as:
+
+- HttpOnly
+- Secure
+- SameSite
+
+The cookie identifies a Better Auth session. The application resolves current wedding membership and role on the server for protected operations.
+
+---
+
+# 11. Logout
+
+Logout flow:
+
+```text
+User
+ ↓
+POST /api/auth/sign-out
+ ↓
+Invalidate Session
+ ↓
+Delete Session Cookie
+```
+
+Sessions should also expire automatically after a defined period.
+
+---
+
+# 12. Password Reset
+
+Better Auth owns the password reset flow. The production design sends its reset links through Resend.
+
+Flow:
+
+```text
+Forgot Password
+      ↓
+Enter Email
+      ↓
+Better Auth Issues an Expiring Reset Link
+      ↓
+Send Reset Email through Resend
+      ↓
+User Opens Link
+      ↓
+Set New Password
+      ↓
+Better Auth Consumes Reset Token
+```
+
+Configure Better Auth's session revocation on password reset as part of the production integration.
+
+---
+
+# 13. Wedding Membership Model
+
+Authenticated users interact with weddings through a membership relationship.
+
+Conceptually:
+
+```text
+User
+ │
+ ▼
+WeddingMembership
+ │
+ ├── weddingId
+ └── role
+```
+
+Roles:
+
+```text
+ADMIN
+MANAGER
+```
+
+---
+
+# 14. Authorization
+
+Authorization will be intentionally simple.
+
+### Admin
+
+Can perform all wedding-management operations.
+
+Additionally:
+
+- Invite Wedding Members
+- Remove Wedding Members
+- Change Wedding Member roles
+
+### Manager
+
+Can perform normal wedding-management operations.
+
+Cannot:
+
+- Invite Wedding Members
+- Remove Wedding Members
+- Modify Wedding Member roles
+
+---
+
+# 15. Authorization Flow
+
+Every private API request should conceptually perform:
+
+```text
+Request
+   ↓
+Authenticate Session
+   ↓
+Resolve Current User
+   ↓
+Resolve Wedding Membership
+   ↓
+Resolve weddingId
+   ↓
+Check Required Permission
+   ↓
+Perform Operation
+```
+
+Example:
+
+```text
+PATCH /api/tasks/:taskId
+```
+
+The backend should not simply load:
+
+```text
+Task where _id = taskId
+```
+
+Instead it should validate that the task belongs to the authenticated user's wedding.
+
+Conceptually:
+
+```text
+Task where
+
+_id = taskId
+AND
+weddingId = currentWeddingId
+```
+
+This prevents cross-wedding access.
+
+---
+
+# 16. Multi-Tenancy
+
+Even though users can only participate in one wedding in V1, the application is still multi-tenant.
+
+Each Wedding represents one tenant.
+
+Data isolation must be enforced at the backend.
+
+Example:
+
+```text
+Wedding A
+ ├── Events
+ ├── Tasks
+ ├── Guests
+ └── Expenses
+
+Wedding B
+ ├── Events
+ ├── Tasks
+ ├── Guests
+ └── Expenses
+```
+
+Members of Wedding A must never have access to Wedding B data.
+
+Front-end filtering alone is not sufficient.
+
+Isolation must happen in backend queries.
+
+---
+
+# 17. Wedding Creation Flow
+
+```text
+New User
+   ↓
+Authenticated
+   ↓
+No Wedding Membership Found
+   ↓
+Create Wedding
+   ↓
+Create Wedding Membership
+   ↓
+Role = ADMIN
+   ↓
+Redirect to Dashboard
+```
+
+Creating a wedding and creating its initial membership should happen atomically or with appropriate rollback/error handling.
+
+---
+
+# 18. Wedding Member Invitation Architecture
+
+Admins can invite another person by email.
+
+Example:
+
+```text
+rahul@example.com
+Role: MANAGER
+```
+
+The system creates a Wedding Member Invitation containing information such as:
+
+```text
+weddingId
+email
+role
+tokenHash
+status
+expiresAt
+```
+
+---
+
+# 19. Wedding Member Invitation Flow
+
+```text
+Admin
+  ↓
+Invite Email
+  ↓
+Create Invitation
+  ↓
+Send Email through Resend
+  ↓
+Recipient Opens Invite
+```
+
+If recipient does not have an account:
+
+```text
+Invitation
+   ↓
+Signup
+   ↓
+Create Account and Verify Email
+   ↓
+Sign In
+   ↓
+Accept Invitation
+   ↓
+Create Membership
+```
+
+If recipient already has an account:
+
+```text
+Invitation
+   ↓
+Login
+   ↓
+Accept Invitation
+   ↓
+Create Membership
+```
+
+The recipient must sign in with a verified address matching the invitation email.
+
+If the user already belongs to another wedding, the invitation should be rejected because V1 supports one wedding per user.
+
+---
+
+# 20. Wedding Member Safety Rules
+
+The backend should prevent:
+
+- Manager inviting another Manager
+- Manager changing roles
+- Manager removing members
+- Wedding ending with zero Admins
+- Unauthorized membership modification
+- Joining multiple weddings
+
+---
+
+# 21. Guest Architecture
+
+Guests are fundamentally different from Wedding Members.
+
+A guest:
+
+- Has no User account
+- Has no password
+- Has no session
+- Has no application role
+
+A Guest is simply wedding data.
+
+Conceptually:
+
+```text
+Wedding
+  ↓
+Guest
+  ↓
+Invitation Token
+```
+
+---
+
+# 22. Guest Invitation Tokens
+
+Guest URLs should never expose predictable identifiers.
+
+Avoid:
+
+```text
+/invite/12345
+```
+
+Use:
+
+```text
+/invite/Fkm28KmSx92L...
+```
+
+The token should have enough entropy that guessing another guest's link is practically infeasible.
+
+V1 uses the deliberate stable-sharing exception in `API_DESIGN.md` §44:
+store a high-entropy random invitation token in the Guest document so organisers
+can later retrieve the same sharing URL. Exclude it from ordinary queries and all
+guest CRUD responses; never log it. This supersedes the earlier optional hash-only
+suggestion for guest invitations. Session and member invitation tokens remain
+HMAC-hashed under their existing rules.
+
+---
+
+# 23. Guest RSVP Flow
+
+```text
+Guest Opens
+/invite/:token
+      ↓
+Validate Token
+      ↓
+Resolve Guest
+      ↓
+Load Invited Events
+      ↓
+Display Invitation
+      ↓
+Guest Submits RSVP
+      ↓
+Validate Maximum Guest Count
+      ↓
+Update RSVP
+```
+
+Guest may return to the same link later and modify their RSVP.
+
+Implemented 2026-09-16: Admin/Manager guest details retrieve the stable sharing URL;
+public `/invite/:token` and invitation APIs require no account. Guest invitation
+services own token resolution, minimal public projections, capacity validation,
+repeat-response idempotency, and wedding-scoped summaries. The events repository
+loads only active invited events in that wedding. Atomic guest version/capacity
+checks prevent lost updates across organiser edits and RSVP submissions.
+
+The public page follows the approved Stitch floral hero, overlapping RSVP status
+card, dated itinerary, and formal response form. It retains input on failure and
+refreshes permitted details on focus. Generic unavailable states hide deleted or
+invalid links. Application logging excludes token-bearing request paths, and
+no-store/no-referrer/noindex protections apply. RSVP writes reuse the MongoDB
+rate-limit mechanism (300/minute globally; 20 per invitation/15 minutes) with HMAC
+counter keys. Token/owner resolution and capacity validation precede quota use;
+per-invitation admission precedes shared admission, so invalid links and rejected
+per-invitation attempts do not spend shared capacity. Dashboard RSVP groups and
+people attending use saved data.
+Guest email delivery, bulk actions, reminders, deadlines, individual guest rosters,
+dietary preferences, transport, and room allocation are outside this increment.
+
+---
+
+# 24. Gallery Guest Access
+
+Gallery access uses a wedding-level token rather than guest-specific tokens.
+
+Example:
+
+```text
+/gallery/7hP3kD9a...
+```
+
+This URL may be shared using:
+
+- Wedding website
+- WhatsApp
+- Printed material
+- QR code
+
+Access to this URL allows guests to:
+
+- View wedding photos
+- Upload wedding photos
+
+No account is required.
+
+---
+
+# 25. QR Code Architecture
+
+The QR code should simply encode the stable gallery URL.
+
+Example:
+
+```text
+https://easymarriage.example/gallery/7hP3kD9a...
+```
+
+The QR image itself does not need to be persisted.
+
+It can be generated whenever an organiser requests it.
+
+This ensures:
+
+- QR remains lightweight
+- URL remains stable
+- Previously printed QR codes continue to function
+
+---
+
+# 26. Wedding Website Architecture
+
+Each Wedding has a public website.
+
+Example:
+
+```text
+/w/akshay-princi-14022027
+```
+
+The page resolves the slug to a Wedding.
+
+The website renderer then loads public information such as:
+
+- Couple details
+- Wedding date
+- Event information
+- Theme
+- Gallery settings
+- Livestream configuration
+
+---
+
+# 27. Wedding Slug Generation
+
+Initial slug generation may use:
+
+```text
+brideName-groomName-weddingDate
+```
+
+Example:
+
+```text
+akshay-princi-14022027
+```
+
+Slug generation should:
+
+1. Normalize names
+2. Remove unsupported characters
+3. Add wedding date
+4. Check uniqueness
+5. Add suffix if collision exists
+
+Example collision:
+
+```text
+akshay-princi-14022027
+
+akshay-princi-14022027-2
+```
+
+The slug should remain stable after creation.
+
+Changing:
+
+- Bride name
+- Groom name
+- Wedding date
+
+should not automatically change an already published URL.
+
+This prevents broken shared links.
+
+---
+
+# 28. Wedding Themes
+
+All themes operate over the same wedding data.
+
+Conceptually:
+
+```text
+Wedding Data
+     ↓
+Theme Selection
+     ↓
+Theme Renderer
+     ↓
+Wedding Website
+```
+
+Example:
+
+```text
+Theme = CLASSIC
+Theme = MINIMAL
+Theme = MODERN
+```
+
+Themes should modify presentation rather than duplicate wedding content.
+
+---
+
+# 29. Event Architecture
+
+Events belong to a Wedding.
+
+Other modules can optionally reference Events.
+
+Conceptually:
+
+```text
+Wedding
+  ↓
+Event
+```
+
+Then:
+
+```text
+Task ───────→ Event
+Guest Invite → Event
+Vendor ─────→ Event
+Expense ────→ Event
+Photo ──────→ Event
+```
+
+These associations are optional depending on the entity.
+
+For example, an expense does not necessarily have to belong to an event.
+
+---
+
+# 30. Task Architecture
+
+Tasks belong to the wedding and may reference:
+
+- Assigned Wedding Member
+- Wedding Event
+
+The backend should validate that:
+
+- Assigned member belongs to the same Wedding
+- Related Event belongs to the same Wedding
+
+This prevents accidental cross-tenant references.
+
+---
+
+# 31. Guest Architecture
+
+Guests belong directly to the Wedding.
+
+A Guest may be associated with several Events.
+
+Conceptually:
+
+```text
+Guest
+ ├── Wedding
+ ├── Invited Events[]
+ ├── RSVP Status
+ └── Number Attending
+```
+
+Individual family members are not modelled.
+
+---
+
+# 32. Expense Architecture
+
+Expenses belong to the Wedding.
+
+Expenses can optionally reference:
+
+```text
+Event
+Vendor
+```
+
+Conceptually:
+
+```text
+Expense
+ ├── weddingId
+ ├── eventId?
+ └── vendorId?
+```
+
+The Expense Tracker does not implement budgets or payment schedules.
+
+---
+
+# 33. Vendor Architecture
+
+Two different concepts exist:
+
+## My Vendors
+
+Application-owned vendor records saved by Wedding Members.
+
+## Vendor Discovery
+
+External business search powered by Google Places.
+
+---
+
+# 34. Vendor Discovery Flow
+
+```text
+Wedding Member
+      ↓
+Choose Vendor Category
+      ↓
+Choose Location
+      ↓
+Next.js Backend
+      ↓
+Google Places API
+      ↓
+Return Results
+```
+
+The default location should come from the Wedding.
+
+Users should be allowed to modify the search location.
+
+---
+
+# 35. Wedding Location Data
+
+Wedding location should be stored as structured information rather than only free text.
+
+Conceptually:
+
+```text
+formattedAddress
+city
+state
+country
+latitude
+longitude
+googlePlaceId
+```
+
+Coordinates allow efficient nearby-vendor searches.
+
+---
+
+# 36. Add Discovered Vendor Flow
+
+```text
+Google Places Result
+        ↓
+User clicks
+"Add to My Vendors"
+        ↓
+Extract Relevant Vendor Information
+        ↓
+Create Internal Vendor Record
+        ↓
+Vendor now belongs to Wedding
+```
+
+After this point, the application's Vendor record should not rely exclusively on Google remaining available.
+
+---
+
+# 37. Photo Storage Architecture
+
+Actual image files should not be stored inside MongoDB.
+
+Architecture:
+
+```text
+MongoDB
+   ↓
+Photo Metadata
+
+Cloudflare R2
+   ↓
+Actual Image Binary
+```
+
+MongoDB may store:
+
+```text
+weddingId
+eventId
+objectKey
+fileName
+mimeType
+size
+uploaderType
+createdAt
+```
+
+Cloudflare R2 stores the physical files.
+
+---
+
+# 38. Why Direct-to-R2 Uploads
+
+Large files should not travel through the Vercel backend if avoidable.
+
+Avoid:
+
+```text
+Phone
+ ↓
+Vercel
+ ↓
+Cloudflare R2
+```
+
+Preferred:
+
+```text
+Phone
+      ↓
+Request Upload Permission
+      ↓
+Next.js API
+      ↓
+Generate Signed Upload URL
+      ↓
+Phone
+      ↓
+Direct Upload
+      ↓
+Cloudflare R2
+```
+
+---
+
+# 39. Photo Upload Flow
+
+Detailed flow:
+
+```text
+Guest / Member
+       ↓
+POST Request for Upload URL
+       ↓
+Validate Wedding / Gallery Access
+       ↓
+Validate File Metadata
+       ↓
+Generate Signed R2 Upload URL
+       ↓
+Return URL
+       ↓
+Browser Uploads Directly to R2
+       ↓
+Upload Success
+       ↓
+Notify Backend
+       ↓
+Create Photo Metadata in MongoDB
+```
+
+For authenticated Wedding Members, session authorization is used.
+
+For Guests, gallery token authorization is used.
+
+---
+
+# 40. Upload Security
+
+Guest uploads are anonymous from an account perspective, so upload security is important.
+
+The backend should validate:
+
+- Allowed MIME types
+- File extensions where relevant
+- Maximum file size
+- Number of files per request
+- Gallery token validity
+- Upload URL expiration
+
+Signed URLs should be short-lived.
+
+Guest should not receive broad bucket permissions.
+
+---
+
+# 41. Photo Moderation
+
+There is no moderation workflow in V1.
+
+Guest upload:
+
+```text
+Upload
+   ↓
+Gallery
+```
+
+Wedding Members can delete unwanted photos afterwards.
+
+---
+
+# 42. Photo Download and Viewing
+
+Gallery users should primarily load appropriately optimized images for browsing.
+
+Original files can remain available for downloading if required.
+
+The initial version should avoid building a complicated custom image-processing pipeline.
+
+Image optimization can be improved later depending on:
+
+- Storage use
+- Bandwidth
+- Gallery performance
+- User behaviour
+
+---
+
+# 43. Livestream Architecture
+
+No streaming infrastructure will be built.
+
+Wedding Member enters a YouTube Live URL.
+
+```text
+Wedding Settings
+      ↓
+YouTube URL
+      ↓
+Validate
+      ↓
+Store URL / Video Identifier
+      ↓
+Wedding Website
+      ↓
+Embedded YouTube Player
+```
+
+EasyMarriage is therefore only responsible for displaying the stream.
+
+---
+
+# 44. Email Architecture
+
+Resend will be the external email delivery provider.
+
+Email categories include:
+
+### Authentication
+
+- Email verification
+- Password reset
+
+### Wedding Members
+
+- Wedding Member invitation
+
+### Guests
+
+- Wedding invitation
+- RSVP reminder
+
+---
+
+# 45. Internal Email Abstraction
+
+The application should have an internal email service.
+
+Conceptually:
+
+```text
+Business Module
+      ↓
+Email Service
+      ↓
+Resend Adapter
+      ↓
+Resend API
+```
+
+Business code should not call the Resend SDK throughout the application.
+
+This allows:
+
+- Centralized email templates
+- Easier testing
+- Provider replacement later
+- Consistent error handling
+
+---
+
+# 46. Immediate Emails
+
+Some emails should be sent synchronously or close to synchronously.
+
+Examples:
+
+```text
+Email Verification
+
+Password Reset
+
+Single Wedding Member Invitation
+
+Single Guest Invitation
+```
+
+These operations do not justify background infrastructure.
+
+---
+
+# 47. Bulk Email Problem
+
+A wedding may contain up to approximately:
+
+```text
+1,000 Guests
+```
+
+If Admin chooses:
+
+```text
+Send Invitations to All Guests
+```
+
+the application should not attempt hundreds of provider calls inside the user-facing request.
+
+---
+
+# 48. Lightweight Background Email Architecture
+
+Rather than:
+
+- Redis
+- BullMQ
+- RabbitMQ
+- Kafka
+- Dedicated worker server
+
+V1 will use:
+
+```text
+MongoDB
++
+Vercel Cron
++
+Small Resend Batches
+```
+
+---
+
+# 49. Email Job Flow
+
+```text
+Admin
+  ↓
+Send Invitations to 700 Guests
+  ↓
+Next.js API
+  ↓
+Create Email Jobs
+  ↓
+Return Success to User
+```
+
+Background:
+
+```text
+Vercel Cron
+    ↓
+Protected Processing Endpoint
+    ↓
+Fetch Pending Email Jobs
+    ↓
+Lock / Mark Processing
+    ↓
+Process Small Batch
+    ↓
+Resend
+    ↓
+Update Job Status
+```
+
+---
+
+# 50. Email Job States
+
+Conceptually:
+
+```text
+PENDING
+
+PROCESSING
+
+SENT
+
+FAILED
+```
+
+Useful metadata:
+
+```text
+attempts
+lastAttemptAt
+errorMessage
+sentAt
+```
+
+Exact schema belongs in database design.
+
+---
+
+# 51. Batch Size
+
+The system should intentionally use small batches.
+
+For example:
+
+```text
+25–50 emails
+```
+
+per processing cycle.
+
+Exact values should remain configurable.
+
+This protects:
+
+- Server execution limits
+- Email provider rate limits
+- Application reliability
+
+---
+
+# 52. Email Retries
+
+Failed email jobs may be retried a limited number of times.
+
+Example:
+
+```text
+Attempt 1
+   ↓ Fail
+
+Attempt 2
+   ↓ Fail
+
+Attempt 3
+   ↓ Fail
+
+Mark FAILED
+```
+
+Retries should not continue forever.
+
+The application should avoid duplicate delivery through careful job-state handling and provider-level idempotency where available.
+
+---
+
+# 53. Concurrency Protection for Background Jobs
+
+If two cron executions overlap, the same email should not be sent twice.
+
+Therefore workers need a safe claiming mechanism.
+
+Conceptually:
+
+```text
+PENDING
+   ↓ atomic claim
+PROCESSING
+```
+
+Only one processor should successfully claim a particular job.
+
+Detailed MongoDB implementation will be decided later.
+
+---
+
+# 54. Vercel Cron
+
+Vercel Cron will periodically call an internal route.
+
+Conceptually:
+
+```text
+/api/internal/jobs/email
+```
+
+This endpoint must not be publicly executable without authorization.
+
+It should require a secret known only to the application/cron environment.
+
+---
+
+# 55. Database Connection Architecture
+
+MongoDB Atlas will be accessed through Mongoose.
+
+The application should reuse database connections across requests where runtime behaviour permits.
+
+Avoid:
+
+```text
+Request
+ ↓
+Open New Mongo Connection
+ ↓
+Query
+ ↓
+Close
+```
+
+Instead use a reusable connection abstraction.
+
+Conceptually:
+
+```text
+Application
+      ↓
+Mongo Connection Manager
+      ↓
+Connection Pool
+      ↓
+MongoDB Atlas
+```
+
+---
+
+# 56. Database Design Philosophy
+
+The exact database model is outside this document, but several rules are already established.
+
+Do not create one giant embedded Wedding document.
+
+Avoid:
+
+```text
+Wedding {
+  thousandsOfGuests: [...],
+  thousandsOfPhotos: [...],
+  allTasks: [...],
+  allExpenses: [...]
+}
+```
+
+Instead major entities should generally have separate collections.
+
+Examples:
+
+```text
+users
+sessions
+weddings
+wedding_memberships
+member_invitations
+
+events
+tasks
+
+guests
+guest_invitations
+
+vendors
+expenses
+
+photos
+
+email_jobs
+```
+
+Exact naming and structure will be decided during database design.
+
+---
+
+# 57. API Architecture
+
+The application will use REST APIs.
+
+Examples:
+
+```text
+/api/auth/*
+
+/api/wedding/*
+
+/api/members/*
+
+/api/events/*
+
+/api/tasks/*
+
+/api/guests/*
+
+/api/invitations/*
+
+/api/expenses/*
+
+/api/vendors/*
+
+/api/gallery/*
+
+/api/livestream/*
+```
+
+Public APIs may live under:
+
+```text
+/api/public/*
+```
+
+Internal infrastructure endpoints may live under:
+
+```text
+/api/internal/*
+```
+
+---
+
+# 58. API Layer Responsibilities
+
+Route handlers should perform:
+
+```text
+Authentication
+Authorization
+Input parsing
+Zod validation
+Calling services
+Mapping errors
+Returning HTTP responses
+```
+
+They should not contain complicated business rules.
+
+---
+
+# 59. Service Layer Responsibilities
+
+Business service modules should contain:
+
+- Domain rules
+- Permission-independent business validation
+- Cross-entity validation
+- Workflow coordination
+- Repository/database operations
+
+Example:
+
+```text
+GuestService.createGuest()
+
+TaskService.assignTask()
+
+WeddingService.createWedding()
+
+InvitationService.submitRSVP()
+
+GalleryService.createUploadPermission()
+```
+
+---
+
+# 60. Validation Strategy
+
+Zod will validate external inputs.
+
+Examples:
+
+- Signup payload
+- Event creation
+- Task creation
+- Guest creation
+- RSVP submission
+- Expense creation
+- Vendor creation
+
+Validation should happen at the system boundary.
+
+Mongoose schemas should additionally protect database integrity.
+
+These layers serve different purposes.
+
+---
+
+# 61. Error Handling
+
+Errors should eventually map into consistent categories.
+
+Examples:
+
+```text
+VALIDATION_ERROR
+
+UNAUTHENTICATED
+
+FORBIDDEN
+
+NOT_FOUND
+
+CONFLICT
+
+RATE_LIMITED
+
+INTERNAL_ERROR
+```
+
+API responses should not expose internal stack traces to users.
+
+---
+
+# 62. Logging
+
+V1 intentionally uses simple logging.
+
+Sources:
+
+- Application logs
+- Vercel runtime logs
+- MongoDB Atlas operational information when required
+
+Important failures should be logged with useful context.
+
+Example:
+
+```text
+requestId
+userId
+weddingId
+operation
+error
+```
+
+Sensitive information such as passwords and tokens should never be logged.
+
+---
+
+# 63. No External Observability Platform in MVP
+
+V1 will not initially introduce:
+
+- Sentry
+- Datadog
+- New Relic
+- PostHog
+
+These can be introduced later once usage justifies them.
+
+The architecture should not prevent adding them later.
+
+---
+
+# 64. Security Architecture
+
+Security is particularly important because weddings contain private family information and guest data.
+
+Primary areas:
+
+1. Authentication security
+2. Authorization
+3. Tenant isolation
+4. Guest-token security
+5. Upload security
+6. Input validation
+7. Rate limiting
+8. Secret management
+9. External API security
+
+---
+
+# 65. API Authorization
+
+Private routes must require a valid authenticated session.
+
+Protected services must never trust:
+
+```text
+weddingId supplied by frontend
+```
+
+as proof of access.
+
+Wedding identity should be derived from the authenticated membership.
+
+---
+
+# 66. Object-Level Authorization
+
+Consider:
+
+```text
+PATCH /api/events/123
+```
+
+The existence of event `123` is not enough.
+
+Backend should verify:
+
+```text
+event._id = 123
+
+AND
+
+event.weddingId = currentWeddingId
+```
+
+This rule applies to:
+
+- Events
+- Tasks
+- Guests
+- Vendors
+- Expenses
+- Photos
+- Other wedding-owned resources
+
+---
+
+# 67. Rate Limiting
+
+The most sensitive endpoints for rate limiting include:
+
+```text
+POST /api/auth/sign-in/email
+
+POST /api/auth/sign-up/email
+
+POST /api/auth/request-password-reset
+
+POST /api/public/invite/:token/rsvp
+
+POST /api/public/gallery/:token/upload-request
+```
+
+The first version can use a lightweight mechanism appropriate to Vercel without introducing a large infrastructure dependency.
+
+Rate-limiting architecture can evolve separately from core business services.
+
+---
+
+# 68. Secret Management
+
+Sensitive credentials must exist only in server-side environment configuration.
+
+Examples:
+
+```text
+MongoDB URI
+
+R2 credentials
+
+Resend API key
+
+Google Places key
+
+Better Auth secret
+
+Cron secret
+```
+
+These values must never be exposed in browser bundles.
+
+---
+
+# 69. Google Places Security
+
+Google Places requests should primarily originate from the backend.
+
+Flow:
+
+```text
+Browser
+  ↓
+EasyMarriage API
+  ↓
+Google Places API
+```
+
+This allows:
+
+- Credential protection
+- Request validation
+- Centralized API usage
+- Potential caching later
+
+---
+
+# 70. File Security
+
+Cloudflare R2 bucket access should not simply make every uploaded image publicly writable.
+
+Uploads should use narrowly scoped, expiring signed URLs.
+
+Private gallery behaviour should be respected when deciding how objects are served.
+
+---
+
+# 71. Data Privacy
+
+Private wedding-management information should only be available to Wedding Members.
+
+Guest invitation pages expose only information relevant to that invitation.
+
+Public wedding website exposes only intentionally published information.
+
+Gallery exposes only content intended for gallery participants.
+
+---
+
+# 72. Performance Strategy
+
+V1 should focus on straightforward optimizations rather than advanced distributed caching.
+
+Primary techniques:
+
+- Proper MongoDB indexes
+- Pagination
+- Connection reuse
+- Direct file uploads
+- Optimized image delivery
+- Efficient API queries
+- Small email batches
+
+---
+
+# 73. Pagination
+
+Large collections should never assume all data can be loaded indefinitely in one request.
+
+Likely candidates:
+
+- Guests
+- Photos
+- Tasks
+- Expenses
+- Vendors
+
+Example:
+
+```text
+GET /api/guests?page=1&limit=50
+```
+
+Exact pagination style can be determined during API design.
+
+---
+
+# 74. MongoDB Indexing
+
+Indexes will be important for:
+
+```text
+weddingId
+
+email
+
+Better Auth session records
+
+guest invitation token/hash
+
+gallery token/hash
+
+wedding slug
+
+event date
+
+task due date
+
+RSVP status
+
+email job status
+```
+
+Composite indexes should be defined according to actual query patterns during database design.
+
+---
+
+# 75. Caching
+
+No dedicated Redis caching layer is required initially.
+
+We should first rely on:
+
+- Efficient MongoDB queries
+- Next.js caching where clearly appropriate
+- Browser/CDN caching for static assets
+
+Caching should be introduced only when measurable performance needs justify it.
+
+---
+
+# 76. Realtime Updates
+
+V1 will not implement:
+
+- WebSockets
+- Server-Sent Events
+- Live multi-user collaboration
+
+If one Manager updates a task, another Manager may see the new value when:
+
+- navigating
+- refreshing
+- triggering normal refetching
+
+This is acceptable for the first version.
+
+---
+
+# 77. Deployment Architecture
+
+Production deployment:
+
+```text
+                         Internet
+                            │
+                            ▼
+                        Vercel
+                            │
+                  Next.js Application
+                            │
+         ┌──────────────────┼────────────────────┐
+         │                  │                    │
+         ▼                  ▼                    ▼
+ MongoDB Atlas       Cloudflare R2            Resend
+                                                 │
+                                                 ▼
+                                               Email
+
+                            │
+                            ▼
+                    Google Places API
+```
+
+---
+
+# 78. Environment Separation
+
+At minimum, the application should distinguish:
+
+```text
+Local Development
+
+Production
+```
+
+A staging environment can be introduced once needed.
+
+Each environment should ideally have isolated credentials.
+
+At minimum, production data must not accidentally be used during local development.
+
+---
+
+# 79. Deployment Simplicity
+
+There is no:
+
+- Dedicated backend server
+- Kubernetes
+- ECS
+- Docker requirement
+- Load balancer configuration
+- Manual Node cluster
+- Microservice deployment
+
+Vercel manages application runtime and HTTP scaling.
+
+---
+
+# 80. Scaling Strategy
+
+The system should follow an incremental scaling strategy.
+
+---
+
+## Stage 1
+
+Initial launch.
+
+```text
+Next.js
+MongoDB Atlas
+R2
+Resend
+Google Places
+```
+
+No additional infrastructure.
+
+---
+
+## Stage 2
+
+Increasing usage.
+
+Optimize:
+
+- Mongo indexes
+- Query design
+- Pagination
+- R2 delivery
+- Email batching
+- API rate limits
+
+---
+
+## Stage 3
+
+Significant scale.
+
+Only then consider:
+
+- Dedicated job queue
+- Redis
+- Specialized worker service
+- More advanced image processing
+- CDN changes
+- Read-heavy caching
+- Search infrastructure
+
+---
+
+# 81. Failure Handling
+
+The system must assume external services can fail.
+
+Examples:
+
+- MongoDB temporarily unavailable
+- Resend API error
+- Google Places unavailable
+- R2 upload failure
+- YouTube link invalid
+
+Failures should degrade gracefully where possible.
+
+---
+
+# 82. Resend Failure
+
+If a single transactional email fails:
+
+```text
+Request
+ ↓
+Resend Failure
+ ↓
+Return Appropriate Error
+ ↓
+Allow Retry
+```
+
+For bulk email:
+
+```text
+Email Job
+ ↓
+Failure
+ ↓
+Retry
+ ↓
+Eventually FAILED
+```
+
+---
+
+# 83. R2 Upload Failure
+
+If direct upload fails:
+
+- Do not create completed Photo metadata
+- Allow guest/user to retry
+- Display clear upload failure state
+
+If an object uploads successfully but metadata creation fails, the system may temporarily have an orphaned object.
+
+A future cleanup mechanism can remove old orphaned uploads if required.
+
+---
+
+# 84. Google Places Failure
+
+Vendor Discovery should fail independently.
+
+Example:
+
+```text
+"Vendor discovery is temporarily unavailable."
+```
+
+Existing wedding-management functionality should remain fully usable.
+
+---
+
+# 85. YouTube Failure
+
+An invalid or unavailable livestream must not break the wedding website.
+
+Instead hide the player or show an appropriate fallback.
+
+---
+
+# 86. Data Consistency
+
+MongoDB transactions should be considered only where multiple related writes must succeed together.
+
+Examples:
+
+### Create Wedding
+
+```text
+Create Wedding
++
+Create Initial Admin Membership
+```
+
+### Accept Member Invitation
+
+```text
+Create Membership
++
+Mark Invitation Accepted
+```
+
+Not every operation requires a transaction.
+
+---
+
+# 87. Soft Delete vs Hard Delete
+
+This should be decided per domain during database design.
+
+Examples:
+
+Tasks may be hard deleted.
+
+Wedding Members may require stronger historical handling.
+
+Photos may require R2 deletion plus metadata deletion.
+
+Weddings themselves may eventually require soft deletion to protect against accidental complete data loss.
+
+The V1 database design should explicitly decide this for major entities.
+
+---
+
+# 88. External Dependencies
+
+The system relies on:
+
+### MongoDB Atlas
+
+Primary application data.
+
+### Cloudflare R2
+
+Wedding media.
+
+### Resend
+
+Email.
+
+### Google Places
+
+Vendor discovery.
+
+### YouTube
+
+Livestream embedding.
+
+### Vercel
+
+Application hosting and cron execution.
+
+The application should minimize unnecessary coupling to these providers by using internal abstractions where valuable.
+
+---
+
+# 89. Internal Integration Abstractions
+
+Recommended internal service boundaries:
+
+```text
+EmailService
+   ↓
+Resend
+
+StorageService
+   ↓
+Cloudflare R2
+
+VendorDiscoveryService
+   ↓
+Google Places
+```
+
+This avoids leaking third-party SDKs throughout business logic.
+
+---
+
+# 90. Testing Considerations
+
+Detailed testing strategy belongs in another document, but architecture should support:
+
+### Unit Tests
+
+Business services and utility logic.
+
+### Integration Tests
+
+API + database behaviour.
+
+### Authorization Tests
+
+Cross-wedding isolation.
+
+### Guest Token Tests
+
+Invitation/gallery security.
+
+### End-to-End Tests
+
+Critical journeys such as:
+
+```text
+Signup
+→ Create Wedding
+→ Add Event
+→ Add Guest
+→ Send Invite
+→ RSVP
+```
+
+---
+
+# 91. Critical Security Tests
+
+Testing must explicitly cover:
+
+```text
+Wedding A user cannot fetch Wedding B event.
+
+Wedding A Manager cannot modify Wedding B task.
+
+Manager cannot manage Wedding Members.
+
+Guest token cannot expose another guest.
+
+Guest cannot exceed allowed attendee count.
+
+Invalid gallery token cannot upload.
+
+Expired reset token cannot reset password.
+```
+
+---
+
+# 92. Important Architectural Decisions
+
+## ADR-01: Modular Monolith
+
+**Decision:** Build one application rather than microservices.
+
+**Reason:** Product complexity does not justify distributed infrastructure.
+
+---
+
+## ADR-02: Next.js Full-Stack
+
+**Decision:** Use Next.js for frontend and backend.
+
+**Reason:** Avoid unnecessary separate Express/Nest application while retaining explicit REST endpoints.
+
+---
+
+## ADR-03: MongoDB Atlas
+
+**Decision:** Use MongoDB Atlas with Mongoose.
+
+**Reason:** Fits product preference, document-oriented data and managed production infrastructure.
+
+---
+
+## ADR-04: Better Auth
+
+**Decision:** Use EasyMarriage's existing Better Auth email/password integration with the official MongoDB adapter.
+
+**Reason:** Reuse the existing accounts, sessions and supported recovery flow.
+
+**Constraint:** Better Auth owns credential and session handling. Wedding permissions remain in application services.
+
+---
+
+## ADR-05: Verified Member Email
+
+**Decision:** Require email verification before sign-in and require the verified address to match any wedding membership invitation.
+
+**Reason:** Bind member access to a verified account while guests continue to use account-free links.
+
+---
+
+## ADR-06: Wedding-Level Multi-Tenancy
+
+**Decision:** Wedding acts as tenant boundary.
+
+**Reason:** Almost all private product information logically belongs to a Wedding.
+
+---
+
+## ADR-07: Cloudflare R2
+
+**Decision:** Store actual media files in R2.
+
+**Reason:** Avoid storing large binary media inside MongoDB and support direct uploads.
+
+---
+
+## ADR-08: Guest Token Access
+
+**Decision:** Guests do not authenticate.
+
+**Reason:** Keep RSVP and photo sharing frictionless.
+
+---
+
+## ADR-09: Resend
+
+**Decision:** Use Resend as email provider.
+
+**Reason:** Simple transactional email integration suitable for V1.
+
+---
+
+## ADR-10: MongoDB-Backed Email Jobs
+
+**Decision:** Use MongoDB + Vercel Cron + small batches.
+
+**Reason:** Avoid Redis and dedicated job infrastructure for the initial scale.
+
+---
+
+## ADR-11: Google Places Vendor Discovery
+
+**Decision:** Do not build a proprietary vendor marketplace.
+
+**Reason:** Google Places provides sufficient vendor discovery for V1.
+
+---
+
+## ADR-12: Vercel Hosting
+
+**Decision:** Deploy the Next.js monolith on Vercel.
+
+**Reason:** Low operational overhead and native Next.js support.
+
+---
+
+# 93. Architecture Explicitly Excluded from V1
+
+We will not use:
+
+- Microservices
+- Separate Express backend
+- NestJS
+- GraphQL
+- Kafka
+- RabbitMQ
+- Redis initially
+- BullMQ initially
+- WebSockets
+- Server-Sent Events
+- Kubernetes
+- ECS
+- Docker-based production deployment
+- Elasticsearch
+- Clerk
+- Auth0
+- Photo moderation
+- Dedicated image-processing service
+- External observability platform
+- Product analytics platform
+
+---
+
+# 94. Final System Summary
+
+EasyMarriage V1 will operate as a **TypeScript modular monolith built using Next.js**, with the same application serving the user interface and explicit REST backend APIs.
+
+Authenticated bride, groom and family members will use verified Better Auth accounts and database-backed sessions. Every Wedding represents an isolated application tenant.
+
+Guests will interact without accounts through unpredictable invitation and gallery tokens.
+
+MongoDB Atlas will persist application data using Mongoose, while Cloudflare R2 will store wedding photos through direct signed uploads.
+
+Resend will deliver transactional email. Larger invitation/reminder campaigns will use a lightweight MongoDB-backed email-job mechanism processed in small batches through Vercel Cron.
+
+Google Places will provide local vendor discovery, while selected vendors are stored as normal internal Vendor records.
+
+Wedding websites will be rendered by Next.js using stable slugs and predefined themes.
+
+YouTube will provide livestream infrastructure, with EasyMarriage only embedding the configured stream.
+
+The entire application will deploy to Vercel without additional servers, containers, queues, cache clusters, or microservices.
+
+The system is deliberately optimized for:
+
+> **Simple architecture, strong domain boundaries, secure wedding isolation, low operational overhead and enough scalability to support a real publicly available wedding-management product.**
+
+---
+
+# 95. Next Design Documents
+
+With this system architecture frozen, the recommended design sequence is:
+
+1. **Database Design**
+   - Collections
+   - Relationships
+   - Embedding vs referencing
+   - Indexes
+   - Constraints
+   - Tokens
+   - Sessions
+   - Email jobs
+
+2. **API Design**
+   - REST endpoints
+   - Request/response structures
+   - Authentication rules
+   - Authorization rules
+   - Error responses
+
+3. **Application / Module Design**
+   - Codebase organization
+   - Module boundaries
+   - Services
+   - Repositories
+   - Validation
+   - Shared utilities
+
+4. **Frontend Architecture**
+   - Routes
+   - Layouts
+   - Server/client component boundaries
+   - Data fetching
+   - State management
+   - Forms
+
+5. **Security Design**
+   - Authentication implementation
+   - Sessions
+   - CSRF considerations
+   - Tokens
+   - Rate limiting
+   - File-upload security
+
+6. **Deployment Design**
+   - Environments
+   - Environment variables
+   - MongoDB Atlas
+   - Cloudflare R2
+   - Resend
+   - Vercel Cron
+   - Production release workflow
+## Organiser gallery storage implementation — 2026-09-18
+
+`src/modules/photos` owns schemas, the Photo model, wedding-scoped persistence,
+and gallery use cases. `src/server/storage/r2.ts` owns R2 signing and object
+operations. The AWS S3 client and S3 request presigner are added for the immediate
+need to use R2's S3-compatible API; no external queue or service is introduced.
+
+The private adapter uses server-only R2_ACCOUNT_ID, R2_ACCESS_KEY_ID,
+R2_SECRET_ACCESS_KEY and R2_BUCKET_NAME. R2_PUBLIC_BASE_URL is unused. Existing
+CORS needs only Content-Type for browser PUTs (Content-Length is set by the
+browser), plus GET/PUT/HEAD methods and the allowed app origins. Never expose
+credentials or publicise the bucket. Development and production use separate
+bucket-scoped credentials; Preview deployments still require their own setup.
+
+The browser uploads directly to a staging key. The server verifies length, MIME,
+and a 16-byte format signature, pinning inspection and copying to the same ETag.
+R2 copies into an independent final key, then MongoDB atomically publishes the
+row. Neither the upload body nor downloaded originals pass through an app API.
+See the API and database lifecycle clarifications for retry and deletion rules.
+
+The initial browser uses lazy-loaded originals with cursor pagination, and
+un-cropped originals in the viewer. Thumbnail derivatives/image optimisation
+remain deferred: browsing can download up to 10 MiB per image. Signed private
+photos deliberately bypass Next's public image optimiser/cache. The general
+recommendation above to optimise gallery images remains follow-up work, not a
+claim about this first implementation. Cleanup/reconciliation of abandoned
+objects also remains follow-up work.
+
+Selected files and partial results remain in memory across session expiry in the
+same tab; confirmation can retry after signing in again. An identity/wedding
+change discards that draft. Refreshing/closing the tab cannot restore File objects;
+the existing unsaved-changes guard warns before navigation. No persistent file
+cache is stored in localStorage.
+
+Verification: `npm test` uses mocked persistence/storage and component tests.
+`RUN_R2_SMOKE=1 npm test -- src/server/storage/r2.integration.test.ts` explicitly
+loads `.env.local`, refuses any bucket other than make-my-marriage-dev, and
+uploads/reads/deletes only a unique test-fixtures prefix. It never uses MongoDB.

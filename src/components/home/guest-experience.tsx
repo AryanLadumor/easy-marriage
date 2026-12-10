@@ -3,10 +3,10 @@ import { Icon } from "./icon";
 
 const guestFeatures = [
   { title: "Personalized digital invitation", icon: "mail", description: "Guests see the events they’re invited to." },
-  { title: "Event-specific RSVP", icon: "check", description: "Guests can respond to each event through their invitation." },
-  { title: "QR guest check-in", icon: "qr", description: "Organizers can check in guests at the venue." },
-  { title: "Wedding livestream", icon: "video", description: "Share an available YouTube livestream for an event." },
-  { title: "Private photo gallery", icon: "photo", description: "Share selected photos with authorized guests." },
+  { title: "RSVP by invitation", icon: "check", description: "Guests can respond for their party and confirm how many will attend." },
+  { title: "Gallery QR code", icon: "qr", description: "Guests can scan a QR code to open the shared wedding gallery." },
+  { title: "Wedding livestream", icon: "video", description: "Share a YouTube livestream on your wedding website." },
+  { title: "Private photo gallery", icon: "photo", description: "Guests with the gallery link can view photos and upload their own when enabled." },
 ] as const;
 
 // Match the .home-container width, gallery gap, and 540px breakpoint.

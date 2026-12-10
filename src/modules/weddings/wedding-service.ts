@@ -4,7 +4,7 @@ import { MongoNetworkError, MongoServerError, MongoServerSelectionError, ObjectI
 import { getAuth } from "@/lib/auth";
 import { getAuthConfig } from "@/lib/auth-config";
 import { getMongoConnection } from "@/lib/mongodb";
-import { isWeddingAdmin, type AdminRole, type WeddingDetails, type WeddingDetailsUpdate, type WeddingInput } from "./wedding-input";
+import type { MembershipRole, WeddingDetails, WeddingDetailsUpdate, WeddingInput } from "./wedding-input";
 
 type WeddingRecord = WeddingDetails & {
   _id: ObjectId;
@@ -19,7 +19,7 @@ type MembershipRecord = {
   _id: ObjectId;
   weddingId: ObjectId;
   userId: string;
-  role: AdminRole | "organizer";
+  role: MembershipRole | "bride" | "groom" | "organizer";
   status: "active" | "revoked";
   joinedAt: Date;
 };
@@ -85,12 +85,6 @@ function ensureMembershipIndexes(memberships: Collection<MembershipRecord>) {
       unique: true,
       partialFilterExpression: { status: "active" },
     },
-    {
-      name: "one_active_member_per_admin_slot",
-      key: { weddingId: 1, role: 1 },
-      unique: true,
-      partialFilterExpression: { status: "active", role: { $in: ["bride", "groom"] } },
-    },
   ]).catch((error: unknown) => {
     membershipIndexes = undefined;
     throw new WeddingOperationError("membership_indexes", error);
@@ -105,6 +99,8 @@ function weddingDetails(wedding: WeddingRecord) {
     groomName: wedding.groomName,
     primaryDate: wedding.primaryDate,
     timezone: wedding.timezone,
+    ...(wedding.title ? { title: wedding.title } : {}),
+    ...(wedding.location?.city ? { location: { city: wedding.location.city } } : {}),
     ...(wedding.description !== undefined ? { description: wedding.description } : {}),
     status: wedding.status,
   };
@@ -121,10 +117,7 @@ export async function createWedding(headers: Headers, input: WeddingInput, respo
   const now = new Date();
   const wedding: WeddingRecord = {
     _id: new ObjectId(),
-    brideName: input.brideName,
-    groomName: input.groomName,
-    primaryDate: input.primaryDate,
-    timezone: input.timezone,
+    ...input,
     status: "active",
     createdBy: userId,
     createdAt: now,
@@ -134,7 +127,7 @@ export async function createWedding(headers: Headers, input: WeddingInput, respo
     _id: new ObjectId(),
     weddingId: wedding._id,
     userId,
-    role: input.ownRole,
+    role: "admin",
     status: "active",
     joinedAt: now,
   };
@@ -169,18 +162,18 @@ export async function updateCurrentWedding(
   responseHeaders: Headers,
 ) {
   const { userId, weddings, memberships } = await getWeddingContext(headers, responseHeaders);
-  const membership = await memberships.findOne({ userId, status: "active" });
+  const membership = await memberships.findOne({
+    userId, status: "active", role: { $in: ["admin", "manager", "bride", "groom", "organizer"] },
+  });
   if (!membership) throw new WeddingError(404, "WEDDING_NOT_FOUND", "You don’t have a wedding workspace yet.");
-  if (!isWeddingAdmin(membership.role)) {
-    throw new WeddingError(403, "WEDDING_ADMIN_REQUIRED", "Only wedding admins can edit these details.");
-  }
   if (membership.weddingId.toHexString() !== expectedWeddingId) {
     throw new WeddingError(409, "WEDDING_CHANGED", "This form is for a different wedding. Reopen Edit details from your current workspace.");
   }
 
+  const { location, ...details } = changes;
   const wedding = await weddings.findOneAndUpdate(
     { _id: membership.weddingId, status: "active" },
-    { $set: { ...changes, updatedAt: new Date() } },
+    { $set: { ...details, ...(location ? { "location.city": location.city } : {}), updatedAt: new Date() } },
     { returnDocument: "after" },
   ).catch((error: unknown) => {
     throw new WeddingOperationError("update_wedding", error);
@@ -191,7 +184,9 @@ export async function updateCurrentWedding(
 
 export async function getCurrentWedding(headers: Headers, responseHeaders?: Headers) {
   const { userId, viewerName, weddings, memberships } = await getWeddingContext(headers, responseHeaders);
-  const membership = await memberships.findOne({ userId, status: "active" });
+  const membership = await memberships.findOne({
+    userId, status: "active", role: { $in: ["admin", "manager", "bride", "groom", "organizer"] },
+  });
   if (!membership) return null;
 
   const wedding = await weddings.findOne({ _id: membership.weddingId, status: "active" });
@@ -200,13 +195,17 @@ export async function getCurrentWedding(headers: Headers, responseHeaders?: Head
   const admins = await memberships.find({
     weddingId: membership.weddingId,
     status: "active",
-    role: { $in: ["bride", "groom"] },
-  }, { projection: { role: 1, userId: 1 } }).toArray();
+    role: { $in: ["admin", "bride", "groom"] },
+  }, { projection: { userId: 1 } }).toArray();
 
   return {
     wedding: weddingDetails(wedding),
-    membership: { role: membership.role },
-    admins: admins.map(({ role, userId: adminId }) => ({ role, isYou: adminId === userId })),
+    membership: { role: membershipRole(membership.role) },
+    admins: admins.map(({ userId: adminId }) => ({ role: "admin" as const, isYou: adminId === userId })),
     viewerName,
   };
+}
+
+function membershipRole(role: MembershipRecord["role"]): MembershipRole {
+  return role === "manager" || role === "organizer" ? "manager" : "admin";
 }

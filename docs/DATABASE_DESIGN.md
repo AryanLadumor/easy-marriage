@@ -1,353 +1,3026 @@
-# EasyMarriage — Simple Database Design
-
-**Version:** 1.0 · **Date:** 3 December 2026  
-**For:** One developer building a controlled pilot  
-**Based on:** Frozen EasyMarriage PRD v1.1 and Simple SDD v1.1
-
-> **The idea:** MongoDB stores the facts about a wedding. S3 stores the actual photos and receipts. The database connects everything using IDs. Keep the design simple, but protect private data and attendance counts from mistakes.
-
-## 1. Our database in plain English
-
-We will use **MongoDB Atlas**. Development and production should have **separate databases** (and separate credentials). In production, many couples can use the same database; the wedding records are kept apart using `weddingId`.
-
-Think of a **collection** as a group of similar records:
-
-- `weddings` stores wedding information.
-- `events` stores Haldi, Sangeet, Reception and other events.
-- `tasks` stores work that needs to be completed.
-- `guests` stores guest names and contact information.
-- `eventInvitations` stores who is invited to each event, RSVP counts and actual arrival counts.
-- `photos` stores details about photos, **not the photos themselves**. The real image files are in S3.
-
-**Do not create a database for each wedding.** Use the same collections and always check `weddingId` before reading or changing records.
-
-### Three different kinds of IDs
-
-| ID | What it identifies |
-|---|---|
-| `userId` | A logged-in Bride, Groom or Organizer; comes from Better Auth |
-| `weddingId` | The wedding workspace that owns a record |
-| `eventId`, `invitationId`, etc. | A particular event or other record |
-
-For domain records, use MongoDB `ObjectId` values. Better Auth user IDs may be strings; keep them in the format the authentication adapter returns. **The example IDs below are readable placeholders, not literal MongoDB ObjectIds.**
-
-## 2. Collections we will create
-
-You do not have to create all of these on day one. Build them as you implement each feature.
-
-| Group | Collections | What they store |
-|---|---|---|
-| Login | Better Auth-managed collections | Accounts, passwords, sessions and verification |
-| Wedding | `weddings`, `memberships`, `membershipInvitations` | Wedding details, admins, organizers and joining invitations |
-| Planning | `events`, `tasks`, `expenses`, `vendors` | Event dates, work, actual payments and vendor contacts |
-| Guests | `guests`, `guestGroups`, `invitations`, `eventInvitations` | Guest lists, families, private invitation links, RSVP and check-in |
-| Website | `weddingWebsites`, `announcements` | Wedding website drafts, published content and announcements |
-| Photos | `galleries`, `photos`, `photographerUploadGrants` | Gallery metadata, S3 keys and restricted upload links |
-| Messages | `notifications`, `jobs`, `emailDeliveries` | In-app alerts, scheduled work and email attempts |
-| History | `auditLogs` | Important changes for review and recovery |
-
-**Why no separate dashboard collection?** The planning dashboard and wedding-day dashboard simply read and summarize other collections. The YouTube livestream link belongs to an event; it doesn't need its own collection.
-
-## 3. Wedding, admin and organizer records
-
-### `weddings` — one record per wedding
-
-| Field | Meaning |
-|---|---|
-| `_id` | Wedding ID |
-| `brideName`, `groomName` | Names shown in the application |
-| `primaryDate` | Main wedding date |
-| `timezone` | Example: `Asia/Kolkata` |
-| `description`, `coverImageKey` | Optional details and S3 cover-image key |
-| `status` | `active` or `archived` |
-| `createdBy`, `createdAt`, `updatedAt` | Who created it, and when |
-
-```json
-{
-  "_id": "wedding_123",
-  "brideName": "Priya",
-  "groomName": "Aryan",
-  "timezone": "Asia/Kolkata",
-  "status": "active"
-}
-```
-
-### `memberships` — who can log in to this wedding?
-
-| Field | Meaning |
-|---|---|
-| `weddingId` | Wedding they belong to |
-| `userId` | Better Auth user ID |
-| `role` | `bride`, `groom` or `organizer` |
-| `status` | `active` or `revoked` |
-| `joinedAt`, `revokedAt` | Membership history |
-
-**Rules:** One user can have **only one active wedding membership**. A wedding may have **one active Bride and one active Groom**. During setup, the second admin slot may be empty until the invitation is accepted. Removing an organizer changes membership status; it does not delete tasks or expenses they created.
-
-### `membershipInvitations` — invite Groom or organizers
-
-Store `weddingId`, invited `email`, target `role`, hashed `tokenHash`, `expiresAt`, `status` and `invitedBy`. Never store a usable invitation token in plaintext. Check again for a free admin slot or existing membership when the user accepts the invite.
-
-**Better Auth records:** Let Better Auth create and manage its own user, account, session and verification collections. Do not write custom Mongoose models for its internal records. Our `memberships.userId` points to the auth user.
-
-## 4. Event and planning records
-
-### `events`
-
-| Field | Meaning |
-|---|---|
-| `weddingId` | Owner wedding |
-| `name`, `description` | Example: Reception |
-| `startAt`, `endAt` | UTC dates/times |
-| `venue` | Small object: name, address, optional map link |
-| `status` | `scheduled` or `cancelled` |
-| `isPublic` | Can this event appear on the public website? |
-| `livestreamUrl` | Optional YouTube link |
-| `createdAt`, `updatedAt` | Timestamps |
-
-Store real times in UTC and show them using the wedding's configured time zone. Cancelling an event should not erase the expenses and RSVP history that already exist.
-
-### `tasks`
-
-Store `weddingId`, optional `eventId`, `title`, `description`, `status` (`pending`, `in_progress`, `completed`), `priority` (`low`, `medium`, `high`), `dueAt`, optional `assignedToUserId`, `completedByUserId`, `completedAt`, and timestamps. When a task is reopened, clear its *current* completion fields but keep an audit record.
-
-### `expenses`
-
-Store `weddingId`, optional `eventId`, optional `vendorId`, `amountMinor`, `currency`, `category`, `paidAt`, `payerUserId`, `description`, optional `receiptS3Keys`, `createdByUserId` and timestamps.
-
-```json
-{
-  "weddingId": "wedding_123",
-  "eventId": "reception_1",
-  "category": "Catering",
-  "amountMinor": 500000,
-  "currency": "INR",
-  "payerUserId": "user_42"
-}
-```
-
-`500000` paise = **₹5,000**. Record **actual payments only**. If someone makes two payments, create two expense records. Do not add budgets or forecast fields.
-
-### `vendors`
-
-Store `weddingId`, `name`, `serviceType`, `phone`, `email`, `notes`, `eventIds` and `archivedAt`. A vendor may work at several events. Archive records used by expenses rather than deleting their history. This is a simple contact directory, **not** a marketplace.
-
-## 5. Guests, families, invitations, RSVP and check-in
-
-These records are the most important part of the design. Let's keep them separate enough to understand without creating an unnecessary collection for each screen.
-
-### `guestGroups` and `guests`
-
-A group might be "Sharma Family". It contains known family members, but some invitations may also allow unnamed additional people.
-
-- `guestGroups`: `weddingId`, `name`, optional contact notes, timestamps.
-- `guests`: `weddingId`, `name`, optional `email`, optional `phone`, optional `guestGroupId`, timestamps.
-
-Guests do **not** have Better Auth accounts. The `guests` collection is just the wedding's guest list.
-
-### `invitations` — one private link for a recipient
-
-| Field | Meaning |
-|---|---|
-| `weddingId` | Owner wedding |
-| `recipientType` | `guest` or `group` |
-| `guestId` / `guestGroupId` | Who receives the invitation |
-| `tokenHash` | Hashed private invitation token |
-| `status` | `active` or `revoked` |
-| `expiresAt` | Optional expiration |
-| `createdAt`, `sentAt` | History |
-
-One family can receive one link covering multiple events. The link is a **bearer credential**: someone who obtains it may be able to use it. Support revoking and regenerating links. Do not store the raw token in MongoDB or normal application logs.
-
-### `eventInvitations` — the single source for event eligibility and current counts
-
-Make one document for **each invitation + event** pair.
-
-```json
-{
-  "_id": "event_inv_1",
-  "weddingId": "wedding_123",
-  "invitationId": "invitation_7",
-  "eventId": "reception_1",
-  "status": "active",
-  "maxAttendees": 4,
-  "rsvp": {
-    "response": "accepted",
-    "attendeeCount": 3,
-    "version": 2
-  },
-  "checkIn": {
-    "attendeeCount": 2,
-    "requestIds": ["arrival_request_1"]
-  },
-  "qrVersion": 1
-}
-```
-
-**Read the three numbers separately:**
-
-| Number | Meaning |
-|---|---|
-| `maxAttendees: 4` | The family is invited for up to four people at Reception |
-| `rsvp.attendeeCount: 3` | They say three people plan to come |
-| `checkIn.attendeeCount: 2` | Two people have actually arrived |
-
-A family can have a different allowed count and RSVP for Haldi versus Reception.
-
-**Required rules:**
-
-1. Only events linked to the invitation can be shown or updated.
-2. `0 ≤ RSVP count ≤ maxAttendees` and `0 ≤ check-in count ≤ maxAttendees`.
-3. Changing the RSVP does not automatically change check-in.
-4. A QR code is **not** the private RSVP link. Generate a **signed, event-specific QR code** from the event-invitation ID and a `qrVersion` number. The server verifies the signature and current version when scanned; we do not need to store a readable QR secret.
-5. The organizer must be logged in to confirm check-in.
-6. A repeated confirmation request with the same request ID must not count again.
-7. Prevent a named guest from being simultaneously counted through overlapping individual and group invitations for the same event.
-8. Revoking a link should stop future guest access without silently erasing attendance history.
-
-**How to avoid two people overwriting an RSVP:** The browser sends the last known `rsvp.version`. The server updates only if that version still matches; otherwise return a conflict so the latest RSVP can be reloaded.
-
-**How to avoid double check-in:** Update count and record the unique confirmation request ID in **one atomic MongoDB update**, checking the maximum capacity in that same update. For the small pilot, a short list of confirmation IDs per event invitation is practical. If this list ever grows large, move attendance actions to their own collection later. Single-document MongoDB writes are atomic, which is why this design stays simple.
-
-## 6. Wedding website, announcements and galleries
-
-### `weddingWebsites` — one document per wedding
-
-Store `weddingId`, unique lowercase `slug`, `status` (`draft`, `published`, `unpublished`), `draft`, `published`, `publishedAt` and revision numbers.
-
-```json
-{
-  "weddingId": "wedding_123",
-  "slug": "aryan-and-priya",
-  "status": "published",
-  "draft": {
-    "theme": "modern-minimal",
-    "sections": ["hero", "events", "story", "gallery", "rsvp"],
-    "colors": { "primary": "#8B5E83" }
-  },
-  "published": {
-    "theme": "royal-elegant",
-    "sections": ["hero", "story", "events", "gallery", "rsvp"],
-    "colors": { "primary": "#5B3856" }
-  }
-}
-```
-
-The draft can change while the published design stays the same. **Do not duplicate event dates or venues in the website record**: display current public event data from `events`.
-
-### `announcements`
-
-Store `weddingId`, optional `eventId`, `title`, `message`, `visibility`, `status`, `createdByUserId` and timestamps. Only public announcements go on the public wedding website.
-
-### `galleries` and `photos`
-
-- `galleries`: `weddingId`, `eventId`, `name`, `status`, timestamps.
-- `photos`: `weddingId`, `galleryId`, `s3Key`, `thumbnailS3Key`, `fileName`, `sizeBytes`, `contentType`, `uploadedBy`, `status` (`pending`, `processing`, `ready`, `published`, `rejected`) and timestamps.
-- `photographerUploadGrants`: `weddingId`, `galleryId`, hashed `tokenHash`, `expiresAt`, `revokedAt`.
-
-**S3 stores the image. MongoDB stores its location and permissions.** Photos are not visible to guests until published. A gallery must be accessible only when the guest's valid invitation allows that event. Never expose permanent public URLs to private original files.
-
-A photographer upload grant is restricted to its gallery and does **not** give the photographer an organizer account.
-
-## 7. Notifications, emails and background jobs
-
-We need only a few small collections:
-
-- `notifications`: `weddingId`, recipient `userId`, `type`, `title`, `message`, `readAt`, `createdAt`. Used by the in-app notification center.
-- `jobs`: `type`, optional `weddingId`, `payload`, `status`, `runAt`, `attempts`, `maxAttempts`, `leaseUntil`, `idempotencyKey`, `lastError`. The worker takes jobs from here.
-- `emailDeliveries`: related `jobId`, recipient address, email template/type, provider message ID, delivery status and timestamps.
-- `auditLogs`: who changed important membership, expense, RSVP, invitation, check-in or website information and when. Avoid storing secret tokens or sensitive request bodies.
-
-**Simple reminder example:** The organizer changes an event time. The app saves the new event and schedules the appropriate notification job. Before sending, the worker checks the event again so the email doesn't contain an old time.
-
-**Worker safety:** Claim jobs atomically, use a lease so stuck jobs can be retried, limit retries, and give each logical job a unique idempotency key. A retry must not intentionally send multiple copies; external email delivery may still be uncertain after a crash, so keep delivery records.
-
-## 8. Indexes: the database rules to create early
-
-An **index** helps MongoDB find records quickly. A **unique index** can also prevent duplicate records. Create the essential ones as you build the corresponding collections.
-
-| Collection | Index / constraint | Why |
-|---|---|---|
-| `memberships` | Unique `userId` **where status = active** | One active wedding per user |
-| `memberships` | Unique `(weddingId, role)` for active Bride/Groom | No third occupied admin slot |
-| `events` | `(weddingId, startAt)` | Upcoming event list |
-| `tasks` | `(weddingId, status, dueAt)` | Pending/overdue tasks |
-| `expenses` | `(weddingId, paidAt)` | Expense list and summaries |
-| `invitations` | Unique `tokenHash` | Find a private invitation safely |
-| `eventInvitations` | Unique `(invitationId, eventId)` | No duplicate event invitation |
-| `eventInvitations` | `(weddingId, eventId)` | Scan resolution and event summaries |
-| `weddingWebsites` | Unique `weddingId` and unique `slug` | One website per wedding and unique public URL |
-| `photos` | `(weddingId, galleryId, status)` | Gallery browsing |
-| `jobs` | `(status, runAt)` and unique `idempotencyKey` | Find due jobs and avoid duplicate job creation |
-
-For the two admin slot constraints, use **partial unique indexes**: the uniqueness rule applies only to active admin memberships. Revoked members must not block valid replacements.
-
-## 9. A few mistakes to avoid
-
-**Never trust a client-supplied `weddingId`.** For a logged-in organizer, look up their active membership and scope every database query to that wedding.
-
-**Never copy whole guest lists into public website data.** Public wedding pages should return only content deliberately marked public.
-
-**Never store full-size photos in MongoDB.** Use S3 and keep only private S3 object keys and related metadata in MongoDB.
-
-**Never calculate financial totals using JavaScript floating-point rupee values.** Store integers in paise and sum them safely.
-
-**Never use a simple `find()` then `save()` for competing RSVP or check-in requests.** Use a conditional atomic MongoDB update, and a transaction when more than one document must change as a single operation.
-
-**Never hard-delete records that are still needed for historical accuracy.** Revoke/archived-membership or vendor records, and define data deletion and retention rules before using real guest information.
-
-## 10. Build the database in this order
-
-| Step | Collections to introduce | Working result |
-|---|---|---|
-| 1 | Better Auth records, `weddings`, `memberships`, `membershipInvitations` | Bride creates wedding and invites Groom/organizer |
-| 2 | `events`, `tasks`, `expenses`, `vendors` | Users can plan events and record work/payments |
-| 3 | `guestGroups`, `guests`, `invitations`, `eventInvitations` | Guests receive links and RSVP per event |
-| 4 | `weddingWebsites`, `announcements` | Couple edits and publishes a website |
-| 5 | `galleries`, `photos`, `photographerUploadGrants` | Photographer uploads; guests see published photos |
-| 6 | `notifications`, `jobs`, `emailDeliveries`, `auditLogs` | Emails, reminders and reliable processing |
-
-Start with one schema and one working flow at a time. You don't need to implement 20 collections before building your first page. Introduce basic audit records earlier for sensitive operations such as expense edits, RSVP and check-in; the final phase completes the general logging and worker features.
-
-### Suggested folders
-
-```text
-src/
-  lib/
-    db.ts                  # Connect to MongoDB Atlas
-    auth.ts                # Better Auth configuration
-  modules/
-    weddings/wedding.model.ts
-    weddings/membership.model.ts
-    events/event.model.ts
-    tasks/task.model.ts
-    expenses/expense.model.ts
-    guests/guest.model.ts
-    guests/invitation.model.ts
-    guests/event-invitation.model.ts
-    website/website.model.ts
-    galleries/photo.model.ts
-    notifications/job.model.ts
-```
-
-Only create files as their features are developed. A schema defines the data shape; a service applies the business rules.
-
-## 11. What is fixed, and what can be chosen later?
-
-**Fixed by our project decisions:** MongoDB Atlas, the single-wedding-per-account rule, two admin slots, guests without accounts, event-specific invitations, one website per wedding, S3 images, and a MongoDB-backed durable job queue.
-
-**Simple implementation defaults:** Mongoose + Zod for domain data, Better Auth for login, and the current RSVP/check-in fields embedded in `eventInvitations`. If a library or field structure needs to change during development, that is an implementation adjustment, **not a reason to change the frozen PRD**.
-
-**Set before the real pilot:** Atlas cluster/backup tier, data deletion period, maximum photo size, expected gallery storage, email configuration, and what happens when a family invitation is reissued after some guests have already RSVP'd.
+# EasyMarriage
+## Database Design Document
+
+**Version:** V1  
+**Database:** MongoDB Atlas  
+**ODM:** Mongoose  
+**Validation:** Zod + Mongoose  
+**Primary Tenant:** Wedding  
+**Status:** Database Design Baseline
 
 ---
 
-### One-minute summary
+# 1. Purpose
 
-EasyMarriage needs a **shared MongoDB database with wedding-owned records**, simple collections for planning, separate invitation records for guests, and one `eventInvitations` record per invited event that keeps **invited / RSVP / checked-in** numbers distinct. Store media in S3, protect every private access, and add collections gradually as you build each feature.
+This document defines the MongoDB data model for **EasyMarriage V1**.
 
-**Reference documentation**  
-- MongoDB atomic updates: https://www.mongodb.com/docs/manual/core/write-operations-atomicity/  
-- MongoDB indexes: https://www.mongodb.com/docs/manual/core/index-partial/  
-- MongoDB transactions: https://www.mongodb.com/docs/manual/core/transactions/  
-- Better Auth MongoDB adapter: https://www.better-auth.com/docs/adapters/mongo
+It covers:
+
+- Collections
+- Relationships
+- Embedded vs referenced data
+- Important fields
+- Indexes
+- Uniqueness constraints
+- Tenant isolation
+- Authentication data
+- Guest-token design
+- Wedding-member invitations
+- Email jobs
+- Photo metadata
+- Deletion strategy
+- Transactions
+- Data integrity rules
+
+Detailed Mongoose implementation and exact API payloads will be designed separately.
+
+---
+
+# 2. Database Design Principles
+
+## 2.1 Wedding is the Tenant
+
+Almost every domain entity belongs to a Wedding.
+
+Examples:
+
+```text
+Event        → weddingId
+Task         → weddingId
+Guest        → weddingId
+Vendor       → weddingId
+Expense      → weddingId
+Photo        → weddingId
+```
+
+Every private query should include the current authenticated Wedding.
+
+---
+
+## 2.2 Do Not Create One Giant Wedding Document
+
+Avoid:
+
+```javascript
+Wedding {
+    guests: [1000 guests],
+    photos: [5000 photos],
+    tasks: [...],
+    events: [...],
+    expenses: [...],
+    vendors: [...]
+}
+```
+
+Large and continuously growing collections belong in separate MongoDB collections.
+
+---
+
+## 2.3 Embed Small Bounded Configuration
+
+Information with a strict 1:1 relationship to a Wedding can be embedded.
+
+Examples:
+
+```text
+Wedding
+├── location
+├── website settings
+├── gallery settings
+└── livestream settings
+```
+
+These objects are small and always loaded together with the Wedding.
+
+---
+
+## 2.4 Reference Growing Data
+
+Use references for:
+
+```text
+Events
+Tasks
+Guests
+Vendors
+Expenses
+Photos
+Memberships
+Email Jobs
+```
+
+---
+
+## 2.5 Denormalize Only When Useful
+
+For V1, avoid maintaining counters such as:
+
+```text
+wedding.totalGuests
+wedding.completedTasks
+wedding.totalExpenses
+```
+
+These can initially be calculated from indexed collections.
+
+At much larger scale, selective counters can be introduced.
+
+---
+
+# 3. Collection Overview
+
+The initial database contains the following major collections:
+
+```text
+Better Auth-managed user, account, session and verification records
+
+weddings
+wedding_memberships
+wedding_member_invitations
+
+events
+tasks
+
+guests
+
+vendors
+expenses
+
+photos
+
+email_jobs
+```
+
+There is intentionally no separate collection for:
+
+```text
+Wedding Website
+Gallery
+Livestream
+Guest Invitation
+RSVP
+```
+
+because these have natural 1:1 relationships with an existing entity and can be represented without additional collections.
+
+---
+
+# 4. High-Level Relationship Diagram
+
+```text
+                               User
+                                │
+                 ┌──────────────┴──────────────┐
+                 │                             │
+              Session                  WeddingMembership
+                                               │
+                                               ▼
+                                            Wedding
+                                               │
+                 ┌───────────┬─────────────────┼─────────────────┐
+                 │           │                 │                 │
+                 ▼           ▼                 ▼                 ▼
+               Event       Guest             Vendor           Expense
+                 │           │                 │                 │
+                 │           │                 └───────┐         │
+                 │           │                         │         │
+                 ▼           │                         ▼         │
+               Task          │                      Expense ◄────┘
+                             │
+                             ▼
+                      Invitation + RSVP
+                       embedded in Guest
+
+
+                                            Wedding
+                                               │
+                                               ▼
+                                             Photo
+                                               │
+                                               ▼
+                                        Cloudflare R2
+
+
+                                            Wedding
+                                               │
+                                               ▼
+                                           EmailJob
+```
+
+---
+
+# 5. ID Strategy
+
+MongoDB `ObjectId` will be used for internal domain entities. Preserve the Better Auth user ID type when referencing an authenticated user.
+
+Example:
+
+```text
+_id: ObjectId
+```
+
+We do not need:
+
+- Auto-increment IDs
+- Numeric IDs
+- UUIDs for normal internal database entities
+
+Publicly shared resources should use random tokens rather than ObjectIds.
+
+Examples:
+
+```text
+Guest invitation → random secret token
+
+Gallery access → random secret token
+
+Account verification, password reset and sessions → Better Auth-managed credentials
+```
+
+Wedding website uses a human-readable slug.
+
+---
+
+# 6. Common Fields
+
+Most collections should contain:
+
+```javascript
+{
+    _id: ObjectId,
+
+    createdAt: Date,
+    updatedAt: Date
+}
+```
+
+Mongoose timestamps can manage these fields automatically.
+
+Wedding-owned entities additionally contain:
+
+```javascript
+{
+    weddingId: ObjectId
+}
+```
+
+---
+
+# 7. Users Collection
+
+Better Auth and its official MongoDB adapter manage user and credential account records. The user record contains the account identity, name, email and verification state. The credential account is owned by Better Auth.
+
+Guests never appear in these collections. WeddingMembership references the authenticated Better Auth user ID and does not store password or account-verification data.
+
+---
+
+# 8. Email Verification
+
+Members must verify the email address attached to their Better Auth account before signing in. An invitation can be accepted only when the signed-in account's verified email matches the intended address.
+
+---
+
+# 9. Sessions Collection
+
+Better Auth owns database-backed sessions. The application reads sessions through the Better Auth API and resolves the current active wedding membership separately.
+
+---
+
+# 10. Session Token Strategy
+
+Better Auth issues and validates its session cookie. Domain collections do not store or interpret the session cookie or session token.
+
+---
+
+# 11. Authentication Indexes
+
+Use the indexes required by Better Auth and its MongoDB adapter. Domain-level indexes continue to enforce WeddingMembership constraints. Retain the existing auth records and identifiers.
+
+---
+
+# 12. Email Verification and Password Reset Credentials
+
+Better Auth manages verification and password reset persistence, expiry and consumption. Use the library's supported verification and reset flows with the existing development verification outbox and planned production email callbacks. The application does not introduce a custom reset-token collection.
+
+---
+
+# 13. Weddings Collection
+
+## Collection
+
+```text
+weddings
+```
+
+This is the central tenant collection.
+
+---
+
+## Suggested Schema
+
+```javascript
+Wedding {
+    _id: ObjectId,
+
+    brideName: String,
+    groomName: String,
+
+    title: String?,
+    description: String?,
+
+    weddingDate: String,
+
+    timeZone: String,
+
+    coverImageObjectKey: String?,
+
+    location: {
+        formattedAddress: String?,
+        city: String?,
+        state: String?,
+        country: String?,
+
+        latitude: Number?,
+        longitude: Number?,
+
+        googlePlaceId: String?
+    },
+
+    website: {
+        slug: String,
+
+        theme: String,
+
+        isPublished: Boolean,
+
+        welcomeMessage: String?
+    },
+
+    gallery: {
+        tokenHash: String,
+
+        isEnabled: Boolean,
+
+        guestUploadsEnabled: Boolean
+    },
+
+    livestream: {
+        youtubeUrl: String?,
+        isEnabled: Boolean
+    },
+
+    createdByUserId: ObjectId,
+
+    deletedAt: Date?,
+
+    createdAt: Date,
+    updatedAt: Date
+}
+```
+
+---
+
+# 14. Wedding Date
+
+The primary wedding date should be stored as a **date-only value**:
+
+```text
+YYYY-MM-DD
+```
+
+Example:
+
+```text
+2027-02-14
+```
+
+rather than pretending it has a specific time.
+
+This avoids timezone-related changes such as:
+
+```text
+14 February
+becoming
+13 February
+```
+
+during UTC conversion.
+
+---
+
+# 15. Wedding Timezone
+
+Store:
+
+```text
+timeZone
+```
+
+Example:
+
+```text
+Asia/Kolkata
+```
+
+Event timestamps can then be rendered correctly.
+
+Even though V1 primarily targets Indian weddings, explicit timezone storage prevents hidden assumptions throughout the application.
+
+---
+
+# 16. Wedding Location
+
+Wedding location is embedded because it belongs directly to one Wedding.
+
+Example:
+
+```javascript
+location: {
+    formattedAddress: "Dehradun, Uttarakhand, India",
+    city: "Dehradun",
+    state: "Uttarakhand",
+    country: "India",
+
+    latitude: 30.3165,
+    longitude: 78.0322,
+
+    googlePlaceId: "..."
+}
+```
+
+This supports:
+
+- Display
+- Maps
+- Vendor discovery
+- Nearby searches
+
+---
+
+# 17. Wedding Website Data
+
+The wedding website does not require its own collection.
+
+It has a strict 1:1 relationship with the Wedding.
+
+Embed:
+
+```javascript
+website: {
+    slug,
+    theme,
+    isPublished,
+    welcomeMessage
+}
+```
+
+---
+
+# 18. Wedding Slug
+
+Example:
+
+```text
+akshay-princi-14022027
+```
+
+Index:
+
+```javascript
+unique(website.slug)
+```
+
+If a collision occurs:
+
+```text
+akshay-princi-14022027-2
+```
+
+Once created, the slug remains stable.
+
+Changing wedding names or wedding date should not automatically update it.
+
+---
+
+# 19. Wedding Gallery Configuration
+
+There is one gallery per Wedding.
+
+Therefore gallery configuration remains embedded:
+
+```javascript
+gallery: {
+    tokenHash,
+    isEnabled,
+    guestUploadsEnabled
+}
+```
+
+The raw gallery token exists in the shared gallery URL.
+
+Example:
+
+```text
+/gallery/super-secret-random-token
+```
+
+Only the hash is persisted.
+
+---
+
+# 20. Gallery Token
+
+The gallery token should:
+
+- Be generated cryptographically
+- Have high entropy
+- Be unique
+- Remain stable
+
+Index:
+
+```javascript
+unique(gallery.tokenHash)
+```
+
+Changing this token would invalidate printed QR codes, so token rotation should only happen explicitly if ever introduced.
+
+---
+
+# 21. Livestream Data
+
+Livestream is also a 1:1 Wedding property.
+
+Embed:
+
+```javascript
+livestream: {
+    youtubeUrl,
+    isEnabled
+}
+```
+
+No separate livestream collection is required.
+
+---
+
+# 22. Wedding Indexes
+
+Recommended:
+
+```javascript
+unique(website.slug)
+
+unique(gallery.tokenHash)
+
+index(createdAt)
+```
+
+No geospatial MongoDB index is required initially because vendor discovery occurs through Google Places rather than internal geographic queries.
+
+---
+
+# 23. Wedding Memberships
+
+In EasyMarriage the existing physical collection is `memberships`. Keep it in place to preserve existing memberships and the unique active-user index. Current records use `admin` and `manager`. Older `bride` and `groom` values resolve to Admin, while `organizer` resolves to Manager.
+
+Deploy the compatible application before running `scripts/migrate-wedding-roles.mjs`. The script previews by default, requires the exact configured database name, and applies the role changes and retires the old slot index only with `--apply`.
+
+## Collection
+
+```text
+wedding_memberships
+```
+
+Represents the relationship between authenticated Users and a Wedding.
+
+---
+
+## Suggested Schema
+
+```javascript
+WeddingMembership {
+    _id: ObjectId,
+
+    userId: ObjectId,
+
+    weddingId: ObjectId,
+
+    role: "ADMIN" | "MANAGER",
+
+    joinedAt: Date,
+
+    createdAt: Date,
+    updatedAt: Date
+}
+```
+
+---
+
+# 24. Why Membership is Separate
+
+We could store:
+
+```text
+user.weddingId
+user.role
+```
+
+but a Membership collection better represents the domain.
+
+It also allows future expansion to:
+
+```text
+one user → multiple weddings
+```
+
+without redesigning the entire database.
+
+---
+
+# 25. Membership Constraints
+
+V1 allows:
+
+```text
+one User → one Wedding
+```
+
+Therefore create:
+
+```javascript
+unique(userId)
+```
+
+Also:
+
+```javascript
+unique(weddingId, userId)
+```
+
+The first constraint is the V1 rule.
+
+The second protects logical consistency.
+
+---
+
+# 26. Membership Indexes
+
+```javascript
+unique(userId)
+
+unique(weddingId, userId)
+
+index(weddingId, role)
+```
+
+---
+
+# 27. Membership Integrity
+
+Application logic must enforce:
+
+- Wedding always has at least one ADMIN
+- Manager cannot modify memberships
+- User cannot join two weddings
+- Removed member immediately loses wedding access
+
+---
+
+# 28. Wedding Member Invitations
+
+## Collection
+
+```text
+wedding_member_invitations
+```
+
+Used before the invited person becomes a Wedding Member.
+
+---
+
+## Suggested Schema
+
+```javascript
+WeddingMemberInvitation {
+    _id: ObjectId,
+
+    weddingId: ObjectId,
+
+    email: String,
+    emailNormalized: String,
+
+    role: "ADMIN" | "MANAGER",
+
+    tokenHash: String,
+
+    status:
+        "PENDING"
+        | "ACCEPTED"
+        | "REVOKED",
+
+    invitedByUserId: ObjectId,
+
+    acceptedByUserId: ObjectId?,
+
+    expiresAt: Date,
+
+    acceptedAt: Date?,
+
+    createdAt: Date,
+    updatedAt: Date
+}
+```
+
+Expired state can be derived from:
+
+```text
+status = PENDING
+AND
+expiresAt < now
+```
+
+We do not necessarily need to permanently mutate the status to `EXPIRED`.
+
+---
+
+# 29. Member Invitation Indexes
+
+```javascript
+unique(tokenHash)
+
+index(weddingId, status)
+
+index(emailNormalized)
+
+index(expiresAt)
+```
+
+Recommended partial uniqueness rule:
+
+```text
+Only one PENDING invitation
+per wedding + email
+```
+
+Conceptually:
+
+```javascript
+unique(
+    weddingId,
+    emailNormalized
+)
+WHERE status = "PENDING"
+```
+
+---
+
+# 30. Invitation Acceptance
+
+When an invite is accepted:
+
+```text
+Validate Token
+    ↓
+Validate Expiry
+    ↓
+Validate Signed-in User Email
+    ↓
+Ensure User Has No Existing Membership
+    ↓
+Create WeddingMembership
+    ↓
+Mark Invitation ACCEPTED
+```
+
+The membership creation and invitation update should happen atomically.
+
+---
+
+# 31. Events Collection
+
+## Collection
+
+```text
+events
+```
+
+---
+
+## Suggested Schema
+
+```javascript
+Event {
+    _id: ObjectId,
+
+    weddingId: ObjectId,
+
+    name: String,
+
+    type: String?,
+
+    startsAt: Date,
+    endsAt: Date?,
+
+    venueName: String?,
+
+    address: String?,
+
+    description: String?,
+
+    dressCode: String?,
+
+    coverImageObjectKey: String?,
+
+    archivedAt: Date?,
+
+    createdAt: Date,
+    updatedAt: Date
+}
+```
+
+---
+
+# 32. Event Type
+
+`name` remains free-form.
+
+Optional `type` can represent presets such as:
+
+```text
+ROKA
+ENGAGEMENT
+MEHENDI
+HALDI
+SANGEET
+COCKTAIL
+WEDDING
+RECEPTION
+CUSTOM
+```
+
+For a custom event:
+
+```text
+type = CUSTOM
+name = "Family Dinner"
+```
+
+---
+
+# 33. Event Timestamps
+
+Event date/time should be stored as UTC timestamps:
+
+```text
+startsAt
+endsAt
+```
+
+and rendered using:
+
+```text
+Wedding.timeZone
+```
+
+---
+
+# 34. Event Deletion
+
+Events are referenced by:
+
+- Tasks
+- Guests
+- Vendors
+- Expenses
+- Photos
+
+Therefore hard deletion can create dangling relationships.
+
+Recommended V1 approach:
+
+```text
+Archive Event
+```
+
+using:
+
+```javascript
+archivedAt
+```
+
+Archived events:
+
+- Do not appear in normal planning views
+- Do not appear in future invitations
+- Preserve existing relationships
+
+This is safer than cascading deletion across many collections.
+
+---
+
+# 35. Event Indexes
+
+```javascript
+index(weddingId, startsAt)
+
+index(weddingId, archivedAt)
+```
+
+---
+
+# 36. Tasks Collection
+
+## Collection
+
+```text
+tasks
+```
+
+---
+
+## Suggested Schema
+
+```javascript
+Task {
+    _id: ObjectId,
+
+    weddingId: ObjectId,
+
+    title: String,
+    description: String?,
+
+    assignedMembershipId: ObjectId?,
+
+    eventId: ObjectId?,
+
+    dueDate: Date?,
+
+    priority:
+        "LOW"
+        | "MEDIUM"
+        | "HIGH",
+
+    status:
+        "TODO"
+        | "IN_PROGRESS"
+        | "COMPLETED",
+
+    completedAt: Date?,
+
+    createdAt: Date,
+    updatedAt: Date
+}
+```
+
+---
+
+# 37. Why Assign to Membership Instead of User
+
+Prefer:
+
+```text
+assignedMembershipId
+```
+
+over:
+
+```text
+assignedUserId
+```
+
+because assignment represents:
+
+> this person acting as a member of this Wedding.
+
+It also makes same-wedding validation explicit.
+
+---
+
+# 38. Task Integrity Rules
+
+When assigning a task:
+
+```text
+Task.weddingId
+must equal
+Membership.weddingId
+```
+
+When linking an Event:
+
+```text
+Task.weddingId
+must equal
+Event.weddingId
+```
+
+MongoDB does not enforce foreign keys, so application services must enforce these rules.
+
+---
+
+# 39. Task Indexes
+
+Recommended:
+
+```javascript
+index(weddingId, status)
+
+index(weddingId, dueDate)
+
+index(weddingId, assignedMembershipId, status)
+
+index(weddingId, eventId)
+```
+
+---
+
+# 40. Task Deletion
+
+Tasks can be hard deleted.
+
+They are leaf-level operational data and are not required as a dependency by other V1 modules.
+
+---
+
+# 41. Guests Collection
+
+## Collection
+
+```text
+guests
+```
+
+One Guest record represents one invitation.
+
+It does not represent every person in a family individually.
+
+---
+
+## Suggested Schema
+
+```javascript
+Guest {
+    _id: ObjectId,
+
+    weddingId: ObjectId,
+
+    name: String,
+
+    email: String?,
+    emailNormalized: String?,
+
+    phone: String?,
+
+    maxGuests: Number,
+
+    invitedEventIds: [ObjectId],
+
+    notes: String?,
+
+    invitationToken: String, // Stable share secret; excluded from ordinary reads.
+
+    invitationSentAt: Date?,
+
+    lastReminderSentAt: Date?,
+
+    reminderCount: Number,
+
+    rsvpStatus:
+        "PENDING"
+        | "ATTENDING"
+        | "NOT_ATTENDING",
+
+    attendingCount: Number?,
+
+    rsvpUpdatedAt: Date?,
+
+    createdAt: Date,
+    updatedAt: Date
+}
+```
+
+---
+
+# 42. Why Invitation Data Lives on Guest
+
+V1 has:
+
+```text
+one Guest
+→ one stable invitation link
+→ one RSVP
+```
+
+Therefore a separate `guest_invitations` collection adds unnecessary complexity.
+
+The Guest document naturally owns:
+
+```text
+invitationToken
+email-send status
+RSVP
+```
+
+If the product later supports multiple invitation versions, channels or detailed delivery histories, this can be separated.
+
+---
+
+# 43. Guest Invitation Token
+
+Generate token when the Guest is created.
+
+This allows invitations to be:
+
+- emailed
+- copied
+- manually shared through WhatsApp
+
+without changing the URL later.
+
+V1 follows the stable-sharing exception in `API_DESIGN.md` §44: store a
+cryptographically random, 32-byte invitation token on the Guest, with a unique
+index and excluded from default reads. CRUD projections must never expose it.
+This supersedes the earlier guest token-hash recommendation. Member invitation tokens
+retain their HMAC hashing rules. Better Auth owns session credential storage.
+
+The initial Guest Management increment creates this secret but exposes no sharing
+URL or public invitation endpoint. The subsequent sharing/RSVP increment
+(2026-09-16) retrieves the existing secret via a wedding-scoped explicit projection.
+Public token resolution projects only the owner fields needed for the invitation.
+RSVP updates condition on guest ID, wedding ID, token, `__v`, and current capacity;
+they increment `__v` and set status, attendance count, and `rsvpUpdatedAt` together.
+The wedding-scoped summary aggregates guest groups by status and sums saved
+attendance, independently of maximum party capacity. No new domain collection is
+needed. Existing HMAC-keyed MongoDB rate counters also limit public RSVP writes.
+
+---
+
+# 44. Guest RSVP
+
+Initial state:
+
+```javascript
+rsvpStatus: "PENDING"
+attendingCount: null
+```
+
+If attending:
+
+```javascript
+rsvpStatus: "ATTENDING"
+attendingCount: 3
+```
+
+If not:
+
+```javascript
+rsvpStatus: "NOT_ATTENDING"
+attendingCount: 0
+```
+
+---
+
+# 45. RSVP Constraints
+
+For attending guests:
+
+```text
+1 <= attendingCount <= maxGuests
+```
+
+For not attending:
+
+```text
+attendingCount = 0
+```
+
+These should be enforced in the service layer and validation schema.
+
+---
+
+# 46. Event-Level Invitations
+
+Because the number of wedding events is small and bounded, Guest can contain:
+
+```javascript
+invitedEventIds: [ObjectId]
+```
+
+This is a good use of MongoDB embedding.
+
+We do not need a join collection such as:
+
+```text
+guest_event_invitations
+```
+
+for V1.
+
+---
+
+# 47. Guest Indexes
+
+Recommended:
+
+```javascript
+unique(invitationToken)
+
+index(weddingId, rsvpStatus)
+
+index(weddingId, name)
+
+index(weddingId, emailNormalized)
+
+index(weddingId, invitedEventIds)
+```
+
+Guest email should **not** be globally unique.
+
+Two invitations may legitimately use:
+
+- same family email
+- shared household email
+
+---
+
+# 48. Guest Deletion
+
+Guests can be hard deleted.
+
+Deleting a Guest should also:
+
+- invalidate their invitation automatically
+- cancel any pending email jobs associated with the Guest
+
+Previously sent email links then simply become invalid.
+
+---
+
+# 49. Vendors Collection
+
+## Collection
+
+```text
+vendors
+```
+
+---
+
+## Suggested Schema
+
+```javascript
+Vendor {
+    _id: ObjectId,
+
+    weddingId: ObjectId,
+
+    name: String,
+
+    category: String,
+
+    contactPerson: String?,
+
+    phone: String?,
+    email: String?,
+
+    address: String?,
+    website: String?,
+
+    totalAgreedCostPaise: Number?,
+
+    eventIds: [ObjectId],
+
+    notes: String?,
+
+    source:
+        "MANUAL"
+        | "GOOGLE_PLACES",
+
+    googlePlaceId: String?,
+
+    archivedAt: Date?,
+
+    createdAt: Date,
+    updatedAt: Date
+}
+```
+
+---
+
+# 50. Money Storage
+
+Do not store monetary values as arbitrary floating-point rupee amounts.
+
+Instead use:
+
+```text
+integer minor units
+```
+
+For INR:
+
+```text
+₹1,234.50
+=
+123450 paise
+```
+
+Field:
+
+```javascript
+totalAgreedCostPaise
+```
+
+This avoids floating-point arithmetic problems.
+
+---
+
+# 51. Vendor Event Relationship
+
+Because each vendor can work at a small number of events:
+
+```javascript
+eventIds: [ObjectId]
+```
+
+is appropriate.
+
+No vendor-event join collection is needed.
+
+---
+
+# 52. Google Places Vendors
+
+When a user selects a Google Places result:
+
+```text
+Google Vendor
+     ↓
+Copy useful fields
+     ↓
+Create internal Vendor
+```
+
+Store:
+
+```text
+source = GOOGLE_PLACES
+googlePlaceId = ...
+```
+
+The internal vendor record remains usable even if Google becomes unavailable later.
+
+---
+
+# 53. Vendor Indexes
+
+Recommended:
+
+```javascript
+index(weddingId, category)
+
+index(weddingId, archivedAt)
+
+index(weddingId, googlePlaceId)
+```
+
+Optional partial uniqueness:
+
+```text
+One Google Place
+per Wedding
+```
+
+can be enforced for non-null `googlePlaceId`.
+
+---
+
+# 54. Vendor Deletion
+
+Vendors may be referenced by Expenses.
+
+Therefore prefer:
+
+```text
+archive Vendor
+```
+
+rather than hard deletion.
+
+Use:
+
+```javascript
+archivedAt
+```
+
+Existing expenses continue to point to the archived vendor.
+
+---
+
+# 55. Expenses Collection
+
+## Collection
+
+```text
+expenses
+```
+
+---
+
+## Suggested Schema
+
+```javascript
+Expense {
+    _id: ObjectId,
+
+    weddingId: ObjectId,
+
+    title: String,
+
+    amountPaise: Number,
+
+    currency: "INR",
+
+    expenseDate: Date,
+
+    category: String,
+
+    eventId: ObjectId?,
+
+    vendorId: ObjectId?,
+
+    notes: String?,
+
+    createdByMembershipId: ObjectId,
+
+    createdAt: Date,
+    updatedAt: Date
+}
+```
+
+---
+
+# 56. Expense Categories
+
+Possible values:
+
+```text
+VENUE
+CATERING
+PHOTOGRAPHY
+VIDEOGRAPHY
+DECORATION
+CLOTHING
+JEWELLERY
+ENTERTAINMENT
+INVITATIONS
+GIFTS
+TRAVEL
+MAKEUP
+OTHER
+```
+
+A future version may support custom categories.
+
+---
+
+# 57. Expense Integrity
+
+If `eventId` exists:
+
+```text
+Expense.weddingId
+=
+Event.weddingId
+```
+
+If `vendorId` exists:
+
+```text
+Expense.weddingId
+=
+Vendor.weddingId
+```
+
+If `createdByMembershipId` exists:
+
+```text
+Expense.weddingId
+=
+Membership.weddingId
+```
+
+---
+
+# 58. Expense Indexes
+
+Recommended:
+
+```javascript
+index(weddingId, expenseDate)
+
+index(weddingId, category)
+
+index(weddingId, eventId)
+
+index(weddingId, vendorId)
+```
+
+For dashboard calculations:
+
+```text
+SUM(amountPaise)
+WHERE weddingId = currentWedding
+```
+
+No denormalized total is necessary initially.
+
+---
+
+# 59. Expense Deletion
+
+Expenses can be hard deleted in V1.
+
+If audit/history requirements emerge later, soft deletion can be introduced.
+
+---
+
+# 60. Photos Collection
+
+## Collection
+
+```text
+photos
+```
+
+Stores metadata only.
+
+Actual image data resides in Cloudflare R2.
+
+---
+
+## Suggested Schema
+
+```javascript
+Photo {
+    _id: ObjectId,
+
+    weddingId: ObjectId,
+
+    eventId: ObjectId?,
+
+    objectKey: String,
+
+    originalFilename: String?,
+
+    mimeType: String,
+
+    sizeBytes: Number,
+
+    uploaderType:
+        "MEMBER"
+        | "GUEST",
+
+    uploadedByMembershipId: ObjectId?,
+
+    createdAt: Date,
+    updatedAt: Date
+}
+```
+
+---
+
+# 61. Photo Upload Ownership
+
+Authenticated upload:
+
+```text
+uploaderType = MEMBER
+uploadedByMembershipId = ...
+```
+
+Guest upload:
+
+```text
+uploaderType = GUEST
+uploadedByMembershipId = null
+```
+
+Because the gallery link is shared across guests, we do not know which specific invited Guest uploaded the image.
+
+That is acceptable for V1.
+
+---
+
+# 62. R2 Object Key
+
+Store only the storage identifier:
+
+```text
+objectKey
+```
+
+Example:
+
+```text
+weddings/65abc.../photos/8d92...jpg
+```
+
+Do not persist temporary signed URLs.
+
+Signed URLs expire and should be generated dynamically.
+
+---
+
+# 63. Photo Indexes
+
+Recommended:
+
+```javascript
+unique(objectKey)
+
+index(weddingId, createdAt)
+
+index(weddingId, eventId, createdAt)
+```
+
+For gallery pagination, use an ordering such as:
+
+```text
+createdAt DESC
+_id DESC
+```
+
+---
+
+# 64. Photo Deletion
+
+Photo deletion requires two operations:
+
+```text
+Delete R2 Object
++
+Delete MongoDB Metadata
+```
+
+Preferred workflow:
+
+```text
+Attempt R2 deletion
+    ↓
+Delete metadata
+```
+
+Failure handling should prevent the UI from claiming success if the storage operation failed.
+
+A cleanup process can later handle rare orphaned files.
+
+---
+
+# 65. Cover Images
+
+Wedding and Event cover images can also live in R2.
+
+Because each entity has at most one cover image, storing:
+
+```text
+coverImageObjectKey
+```
+
+directly inside Wedding/Event is preferable to creating a Photo record.
+
+Photo collection is reserved for gallery photos.
+
+---
+
+# 66. Email Jobs Collection
+
+## Collection
+
+```text
+email_jobs
+```
+
+Used only for asynchronous bulk email.
+
+Examples:
+
+```text
+Guest Invitations
+RSVP Reminders
+```
+
+Single password resets or single member invitations do not require this collection.
+
+---
+
+# 67. Suggested Email Job Schema
+
+```javascript
+EmailJob {
+    _id: ObjectId,
+
+    weddingId: ObjectId,
+
+    type:
+        "GUEST_INVITATION"
+        | "RSVP_REMINDER",
+
+    guestId: ObjectId,
+
+    recipientEmail: String,
+
+    status:
+        "PENDING"
+        | "PROCESSING"
+        | "SENT"
+        | "FAILED"
+        | "CANCELLED",
+
+    batchId: String?,
+
+    idempotencyKey: String,
+
+    attempts: Number,
+
+    nextAttemptAt: Date?,
+
+    lockedAt: Date?,
+
+    lockId: String?,
+
+    sentAt: Date?,
+
+    providerMessageId: String?,
+
+    lastError: String?,
+
+    createdAt: Date,
+    updatedAt: Date
+}
+```
+
+---
+
+# 68. Why One Job Per Email
+
+For 500 guests:
+
+```text
+500 EmailJob documents
+```
+
+rather than:
+
+```text
+1 giant job containing 500 recipients
+```
+
+This makes:
+
+- Individual retries easier
+- Failures isolated
+- Progress measurable
+- Duplicate protection easier
+- Cron processing simpler
+
+---
+
+# 69. Email Batch ID
+
+When Admin clicks:
+
+```text
+Send Invitations to 500 Guests
+```
+
+generate:
+
+```text
+batchId
+```
+
+and attach it to all 500 jobs.
+
+We do not need a separate `email_batches` collection initially.
+
+Progress can be determined through:
+
+```text
+COUNT jobs WHERE batchId = X
+GROUP BY status
+```
+
+---
+
+# 70. Email Idempotency
+
+Every email job should have a unique:
+
+```text
+idempotencyKey
+```
+
+Example conceptually:
+
+```text
+guestId + emailType + campaign identifier
+```
+
+This reduces accidental duplicate jobs.
+
+Resend provider-level idempotency can additionally be used where appropriate.
+
+---
+
+# 71. Email Job Indexes
+
+Critical indexes:
+
+```javascript
+unique(idempotencyKey)
+
+index(status, nextAttemptAt, createdAt)
+
+index(weddingId, status)
+
+index(batchId)
+
+index(guestId)
+```
+
+The first query performed by a worker will commonly be:
+
+```text
+status = PENDING
+AND
+nextAttemptAt <= now
+```
+
+---
+
+# 72. Email Job Claiming
+
+Cron processors must safely claim jobs.
+
+Conceptually:
+
+```text
+findOneAndUpdate(
+    {
+        status: PENDING
+    },
+    {
+        status: PROCESSING,
+        lockedAt: now,
+        lockId: workerId
+    }
+)
+```
+
+The update must be atomic.
+
+This prevents two overlapping cron runs from processing the same job.
+
+---
+
+# 73. Recovering Stuck Jobs
+
+A server execution may terminate after:
+
+```text
+PENDING → PROCESSING
+```
+
+but before sending.
+
+Therefore jobs with:
+
+```text
+status = PROCESSING
+AND
+lockedAt < timeout
+```
+
+should become eligible for retry.
+
+Example timeout:
+
+```text
+10–15 minutes
+```
+
+Exact value belongs in implementation configuration.
+
+---
+
+# 74. Retry Policy
+
+Example:
+
+```text
+attempt 1
+attempt 2
+attempt 3
+```
+
+After maximum retries:
+
+```text
+status = FAILED
+```
+
+Potential retry scheduling:
+
+```text
+Attempt 1 → immediate
+Attempt 2 → +5 minutes
+Attempt 3 → +30 minutes
+```
+
+No sophisticated queue infrastructure is required.
+
+---
+
+# 75. Email Job Cleanup
+
+Sent jobs do not need to remain forever.
+
+A later cleanup strategy may delete:
+
+```text
+SENT / FAILED email jobs
+older than 30–90 days
+```
+
+This is not required for initial launch but prevents endless growth.
+
+---
+
+# 76. No Separate RSVP Collection
+
+V1 has exactly one current RSVP per Guest.
+
+Therefore:
+
+```text
+Guest {
+    rsvpStatus,
+    attendingCount,
+    rsvpUpdatedAt
+}
+```
+
+is sufficient.
+
+A separate RSVP collection would only be needed if we later require:
+
+- RSVP history
+- Per-person responses
+- Per-event responses
+- Audit trails
+
+---
+
+# 77. No Separate Website Collection
+
+There is exactly one website configuration per Wedding.
+
+Therefore embedding website config inside Wedding is preferable.
+
+---
+
+# 78. No Separate Gallery Collection
+
+There is exactly one gallery per Wedding.
+
+Gallery configuration belongs inside Wedding.
+
+Photos remain separate because they are unbounded.
+
+---
+
+# 79. No Separate Livestream Collection
+
+There is one current livestream configuration.
+
+Embed inside Wedding.
+
+---
+
+# 80. Relationship Summary
+
+| Parent | Child / Reference | Relationship |
+|---|---|---|
+| User | Session | 1:N |
+| User | WeddingMembership | 1:1 in V1 |
+| Wedding | WeddingMembership | 1:N |
+| Wedding | MemberInvitation | 1:N |
+| Wedding | Event | 1:N |
+| Wedding | Task | 1:N |
+| Wedding | Guest | 1:N |
+| Wedding | Vendor | 1:N |
+| Wedding | Expense | 1:N |
+| Wedding | Photo | 1:N |
+| Wedding | EmailJob | 1:N |
+| Event | Task | 1:N optional |
+| Event | Guest | N:N through Guest.eventIds |
+| Event | Vendor | N:N through Vendor.eventIds |
+| Event | Expense | 1:N optional |
+| Event | Photo | 1:N optional |
+| Vendor | Expense | 1:N optional |
+
+---
+
+# 81. Tenant Isolation Rule
+
+This is the most important database-access rule.
+
+Bad:
+
+```javascript
+Task.findById(taskId)
+```
+
+Preferred:
+
+```javascript
+Task.findOne({
+    _id: taskId,
+    weddingId: currentWeddingId
+})
+```
+
+Apply the same pattern to:
+
+```text
+Events
+Guests
+Vendors
+Expenses
+Photos
+```
+
+The client should never decide which Wedding it is authorized to access.
+
+---
+
+# 82. Do Not Trust weddingId from the Client
+
+An authenticated request might send:
+
+```json
+{
+    "weddingId": "another-wedding-id"
+}
+```
+
+The backend should ignore this for authorization.
+
+Instead:
+
+```text
+Session
+   ↓
+User
+   ↓
+WeddingMembership
+   ↓
+currentWeddingId
+```
+
+The backend derives tenant context itself.
+
+---
+
+# 83. Cross-Entity Validation
+
+MongoDB does not provide foreign-key constraints.
+
+Therefore service-layer validation is required.
+
+Example:
+
+```text
+Assign Task
+    ↓
+Load Event by
+_id + weddingId
+    ↓
+Load Membership by
+_id + weddingId
+    ↓
+Create Task
+```
+
+Never simply accept referenced ObjectIds from the frontend.
+
+---
+
+# 84. Transactions
+
+MongoDB transactions should be used selectively.
+
+Do not wrap every API call in a transaction.
+
+Use transactions when several changes together represent one business operation.
+
+---
+
+# 85. Create Wedding Transaction
+
+Operation:
+
+```text
+Create Wedding
++
+Create Initial ADMIN Membership
+```
+
+Both should succeed together.
+
+If Membership creation fails, the system should not leave an inaccessible Wedding behind.
+
+---
+
+# 86. Accept Member Invitation Transaction
+
+Operation:
+
+```text
+Validate Invitation
+
+Create WeddingMembership
+
+Mark Invitation ACCEPTED
+```
+
+These should be atomic.
+
+This also protects against two concurrent attempts to accept the same invitation.
+
+---
+
+# 87. Bulk Email Job Creation
+
+Creating hundreds of email jobs does not necessarily require one giant MongoDB transaction.
+
+Use:
+
+```text
+insertMany
+```
+
+with appropriate uniqueness/idempotency guarantees.
+
+Large transactions should be avoided when they provide little business value.
+
+---
+
+# 88. Dashboard Queries
+
+The dashboard can initially calculate values from primary collections.
+
+Examples:
+
+### Events
+
+```text
+count events
+WHERE weddingId
+AND archivedAt = null
+```
+
+### Tasks
+
+```text
+count all tasks
+count completed tasks
+```
+
+### Guests
+
+```text
+count guests
+
+count WHERE
+rsvpStatus = ATTENDING
+```
+
+### Expenses
+
+```text
+SUM amountPaise
+WHERE weddingId
+```
+
+### Vendors
+
+```text
+count vendors
+WHERE archivedAt = null
+```
+
+This scale is completely reasonable for V1.
+
+---
+
+# 89. No Summary Counters Initially
+
+Avoid fields such as:
+
+```text
+Wedding.totalGuestCount
+Wedding.totalExpenses
+Wedding.completedTasks
+Wedding.photoCount
+```
+
+because every write then requires keeping derived data synchronized.
+
+If dashboard queries later become expensive, selective denormalized counters can be introduced.
+
+---
+
+# 90. Pagination Strategy
+
+Collections requiring pagination:
+
+```text
+Guests
+Photos
+Tasks
+Expenses
+Vendors
+```
+
+Guests are limited enough that ordinary pagination is acceptable.
+
+Photos may reach several thousand per Wedding, so cursor-style pagination based on:
+
+```text
+createdAt
+_id
+```
+
+is preferable for the gallery.
+
+Exact API pagination design will be defined later.
+
+---
+
+# 91. Suggested Main Index Inventory
+
+## Better Auth
+
+Use the authentication indexes required by Better Auth and the official MongoDB adapter. The user email uniqueness and session and verification lookups belong to the auth integration.
+
+## Weddings
+
+```text
+website.slug UNIQUE
+gallery.tokenHash UNIQUE
+```
+
+## Memberships
+
+```text
+userId UNIQUE
+weddingId + userId UNIQUE
+weddingId + role
+```
+
+## Member Invitations
+
+```text
+tokenHash UNIQUE
+weddingId + status
+emailNormalized
+expiresAt
+```
+
+## Events
+
+```text
+weddingId + startsAt
+weddingId + archivedAt
+```
+
+## Tasks
+
+```text
+weddingId + status
+weddingId + dueDate
+weddingId + assignedMembershipId + status
+weddingId + eventId
+```
+
+## Guests
+
+```text
+invitationToken UNIQUE
+weddingId + rsvpStatus
+weddingId + name
+weddingId + emailNormalized
+weddingId + invitedEventIds
+```
+
+## Vendors
+
+```text
+weddingId + category
+weddingId + archivedAt
+weddingId + googlePlaceId
+```
+
+## Expenses
+
+```text
+weddingId + expenseDate
+weddingId + category
+weddingId + vendorId
+weddingId + eventId
+```
+
+## Photos
+
+```text
+objectKey UNIQUE
+weddingId + createdAt
+weddingId + eventId + createdAt
+```
+
+## Email Jobs
+
+```text
+idempotencyKey UNIQUE
+status + nextAttemptAt + createdAt
+weddingId + status
+batchId
+guestId
+```
+
+---
+
+# 92. Soft Delete Strategy
+
+We should not apply soft deletion to every collection.
+
+That creates unnecessary query complexity.
+
+Recommended:
+
+| Entity | Strategy |
+|---|---|
+| User | No user deletion in initial V1 |
+| Session | Hard delete / TTL |
+| Wedding | Soft delete |
+| Membership | Hard delete |
+| Member Invitation | Keep status |
+| Event | Archive |
+| Task | Hard delete |
+| Guest | Hard delete |
+| Vendor | Archive |
+| Expense | Hard delete |
+| Photo | Hard delete + R2 object |
+| Email Job | Status + eventual cleanup |
+
+---
+
+# 93. Why Wedding Uses Soft Delete
+
+Deleting an entire Wedding could remove:
+
+- Events
+- Guests
+- Expenses
+- Thousands of photos
+- Invitations
+- Vendors
+
+Accidental deletion would be catastrophic.
+
+Therefore:
+
+```javascript
+deletedAt
+```
+
+is safer.
+
+Actual permanent deletion can later become a separate administrative workflow.
+
+---
+
+# 94. Why Events Are Archived
+
+Events have many incoming references.
+
+Archiving avoids complicated cascades.
+
+Example:
+
+```text
+Wedding event cancelled
+     ↓
+archive Event
+```
+
+Existing:
+
+- Expenses
+- Tasks
+- Photo associations
+
+remain historically understandable.
+
+---
+
+# 95. Why Vendors Are Archived
+
+Expenses may reference Vendors.
+
+If a vendor is removed from active planning, historical expense information should continue making sense.
+
+---
+
+# 96. Data Validation Layers
+
+We will intentionally have two layers.
+
+## Zod
+
+Validates external application input.
+
+Example:
+
+```text
+amount > 0
+valid email
+allowed task status
+attendingCount <= maxGuests
+```
+
+## Mongoose
+
+Protects database structure.
+
+Example:
+
+```text
+required fields
+enum values
+basic number constraints
+indexes
+```
+
+Business rules still belong primarily in services.
+
+---
+
+# 97. Enum Storage
+
+Enums should be stored as readable strings.
+
+Prefer:
+
+```text
+"IN_PROGRESS"
+```
+
+over:
+
+```text
+2
+```
+
+Reasons:
+
+- Easier debugging
+- Easier database inspection
+- Safer future evolution
+- More understandable logs
+
+---
+
+# 98. Token Storage Rules
+
+Better Auth manages session, verification and reset credentials. Use the following hashing guidance for application-owned tokens, subject to the documented stable-link exceptions.
+
+Applies to:
+
+```text
+Wedding Member invitations
+Guest invitations
+Gallery access
+```
+
+Database stores:
+
+```text
+tokenHash
+```
+
+URLs/cookies contain:
+
+```text
+raw token
+```
+
+---
+
+# 99. Token Generation
+
+Use cryptographically secure random generation.
+
+Conceptually:
+
+```javascript
+crypto.randomBytes(...)
+```
+
+Do not use:
+
+```javascript
+Math.random()
+```
+
+for security-sensitive tokens.
+
+---
+
+# 100. Public Identifiers
+
+Different resource types use different public identifiers.
+
+```text
+Wedding Website
+→ slug
+
+Guest Invitation
+→ secret token
+
+Gallery / QR
+→ secret token
+
+Internal Authenticated Entities
+→ Mongo ObjectId
+```
+
+Authenticated ObjectIds are acceptable as long as authorization checks always include `weddingId`.
+
+---
+
+# 101. Photo Storage Responsibility
+
+MongoDB owns:
+
+```text
+metadata
+ownership
+event relationship
+timestamps
+```
+
+Cloudflare R2 owns:
+
+```text
+binary file
+```
+
+MongoDB should never contain Base64 wedding images or large photo binaries.
+
+---
+
+# 102. Storage Key Structure
+
+Recommended object hierarchy:
+
+```text
+weddings/
+   {weddingId}/
+      covers/
+      events/
+      gallery/
+```
+
+Gallery example:
+
+```text
+weddings/{weddingId}/gallery/{randomFileId}.jpg
+```
+
+Do not rely on filenames supplied by guests as object identifiers.
+
+---
+
+# 103. Security Against Cross-Wedding File Upload
+
+When generating an R2 upload URL:
+
+```text
+Authenticated Member
+      ↓
+derive weddingId from Membership
+```
+
+or:
+
+```text
+Guest Gallery Token
+      ↓
+derive weddingId from token
+```
+
+The client never arbitrarily chooses:
+
+```text
+/weddings/{someOtherWeddingId}
+```
+
+---
+
+# 104. Guest Email Is Optional
+
+A Guest can exist with:
+
+```text
+name
+phone
+```
+
+without email.
+
+The organiser can manually share their invitation through WhatsApp.
+
+Therefore:
+
+```text
+email
+```
+
+is optional.
+
+However:
+
+```text
+Send Email Invitation
+```
+
+requires Guest.email.
+
+---
+
+# 105. Phone Numbers
+
+Phone numbers should initially be stored as strings.
+
+Do not store as numeric values because:
+
+- `+` is meaningful
+- Leading zeros can matter
+- Numeric arithmetic is irrelevant
+
+Example:
+
+```text
++919876543210
+```
+
+Normalization rules can be improved when WhatsApp/SMS integrations are introduced.
+
+---
+
+# 106. Data Ownership Summary
+
+### User-owned
+
+```text
+Better Auth account, session and verification records
+```
+
+### Wedding-owned
+
+```text
+Memberships
+Member Invitations
+Events
+Tasks
+Guests
+Vendors
+Expenses
+Photos
+Email Jobs
+```
+
+### Embedded Wedding configuration
+
+```text
+Location
+Website
+Gallery
+Livestream
+```
+
+---
+
+# 107. Estimated Document Volumes
+
+Approximate intended upper bounds per Wedding:
+
+```text
+Memberships
+~5–20
+
+Events
+~5–20
+
+Tasks
+~50–500
+
+Guests
+~100–1,000
+
+Vendors
+~10–100
+
+Expenses
+~50–1,000
+
+Photos
+~0–5,000+
+
+Email Jobs
+potentially thousands over wedding lifecycle
+```
+
+These volumes strongly support separate collections for growing entities.
+
+---
+
+# 108. MongoDB Document Size
+
+MongoDB's individual-document size limit should never become relevant with this design.
+
+We deliberately avoid embedding:
+
+```text
+thousands of guests
+thousands of photos
+unbounded expense arrays
+```
+
+inside Wedding.
+
+---
+
+# 109. Referential Integrity Philosophy
+
+Because MongoDB does not provide relational foreign keys:
+
+> Every write involving references must be treated as a business operation rather than simply storing IDs received from the frontend.
+
+Example:
+
+```text
+Create Expense
+
+1. Authenticate
+2. Determine Wedding
+3. Validate Event belongs to Wedding
+4. Validate Vendor belongs to Wedding
+5. Validate Membership belongs to Wedding
+6. Create Expense
+```
+
+This pattern is fundamental to the application.
+
+---
+
+# 110. Data Model Summary
+
+The final V1 model is:
+
+```text
+User
+├── Better Auth accounts, sessions and verification records
+└── WeddingMembership
+         │
+         ▼
+      Wedding
+         │
+         ├── Location
+         ├── Website
+         ├── Gallery
+         ├── Livestream
+         │
+         ├── WeddingMemberInvitations
+         ├── Events
+         ├── Tasks
+         ├── Guests
+         │      ├── Invitation Token
+         │      ├── Invited Events
+         │      └── RSVP
+         │
+         ├── Vendors
+         ├── Expenses
+         ├── Photos → Cloudflare R2
+         └── EmailJobs
+```
+
+---
+
+# 111. Key Database Decisions
+
+## Decision 1
+
+**Wedding is the tenant boundary.**
+
+Every private entity is queried using `weddingId`.
+
+---
+
+## Decision 2
+
+**Use separate collections for unbounded data.**
+
+Guests, tasks, vendors, expenses and photos are not embedded in Wedding.
+
+---
+
+## Decision 3
+
+**Embed small 1:1 configuration.**
+
+Website, gallery, livestream and wedding location remain inside Wedding.
+
+---
+
+## Decision 4
+
+**Keep RSVP inside Guest.**
+
+One guest has one current RSVP in V1.
+
+---
+
+## Decision 5
+
+**Keep invitation information inside Guest.**
+
+One guest has one stable invitation URL.
+
+---
+
+## Decision 6
+
+**Use arrays for bounded Event relationships.**
+
+Examples:
+
+```text
+Guest.invitedEventIds
+Vendor.eventIds
+```
+
+The number of wedding events is naturally small.
+
+---
+
+## Decision 7
+
+**Use WeddingMembership rather than storing role directly on User.**
+
+This keeps domain modelling clean and future-friendly.
+
+---
+
+## Decision 8
+
+**Use integer paise for monetary values.**
+
+Avoid floating-point money calculations.
+
+---
+
+## Decision 9
+
+**Use hashes for secret tokens.**
+
+Better Auth manages session and reset credentials. Apply hashing to application-owned tokens according to their documented scope and stable-link requirements.
+
+---
+
+## Decision 10
+
+**Photos remain outside MongoDB.**
+
+MongoDB stores only R2 object metadata.
+
+---
+
+## Decision 11
+
+**Use MongoDB for lightweight email jobs.**
+
+No Redis or dedicated queue infrastructure for V1.
+
+---
+
+## Decision 12
+
+**Do not maintain denormalized dashboard counters initially.**
+
+Calculate them using indexed queries and aggregations.
+
+---
+
+# 112. Final Collection List
+
+The database design is finalized around:
+
+```text
+Better Auth-managed user, account, session and verification records
+
+weddings
+
+wedding_memberships
+
+wedding_member_invitations
+
+events
+
+tasks
+
+guests
+
+vendors
+
+expenses
+
+photos
+
+email_jobs
+```
+
+Total:
+
+**13 primary collections**
+
+This is intentionally smaller than creating a collection for every product noun.
+
+---
+
+# 113. Next Step
+
+With the data model frozen, the next design document should be:
+
+## REST API Design
+
+That document should define:
+
+- Routes
+- HTTP methods
+- Authentication requirements
+- Admin-only endpoints
+- Request payloads
+- Response payloads
+- Pagination
+- Filtering
+- Validation
+- Error format
+- Guest-token endpoints
+- Photo-upload endpoints
+- Email batch endpoints
+
+The API design should now be derived directly from this database model rather than inventing data structures independently.
+## Organiser photo lifecycle extension — 2026-09-18
+
+The initial Photo shape above described published metadata only. The first
+implementation extends that same collection (not a separate queue service) with:
+
+- `uploadKey`: unique server-issued staging object key, retained for idempotency.
+- `status`: PENDING, READY, or DELETED; only READY rows enter gallery queries.
+- `expiresAt`: PUT URL expiry; pending confirmation accepts a further 24 hours.
+- `objectKey`: staging key while pending, replaced atomically with an independent
+  final object key when the photo becomes READY.
+
+The original member uploader, metadata, and optional event are recorded at
+issuance. `createdAt` remains the reservation time and is the stable pagination
+ordering key. Both objectKey and uploadKey have unique indexes. Listing indexes
+are `(weddingId, status, createdAt DESC, _id DESC)` and
+`(weddingId, status, eventId, createdAt DESC, _id DESC)`.
+
+Deletion refines the earlier instruction to remove Photo metadata: the object
+is deleted first, then metadata becomes a hidden DELETED tombstone rather than
+being physically removed. This prevents late upload confirmations from
+resurrecting deleted photos. There is no soft-delete/restore feature in the UI.
+
+Concurrent confirmations copy to distinct final keys and compete for one atomic
+PENDING-to-READY update. Losing copies are removed. An ambiguous database write
+retains its verified object because it may already be referenced by a committed
+READY record. Staging cleanup after successful confirmation is best effort.
+Abandoned/replayed staging objects and ambiguous-write/cleanup-failure orphans
+require a future reconciliation process; do not add a TTL that drops the only
+metadata reference before object cleanup. No automated orphan cleanup is claimed.

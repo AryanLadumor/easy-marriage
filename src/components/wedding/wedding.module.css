@@ -163,7 +163,6 @@
 }
 
 .fieldGrid,
-.roleGrid,
 .overviewGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -172,6 +171,10 @@
 
 .scheduleGrid {
   grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
+}
+
+.scheduleGrid + .fieldGrid {
+  margin-top: 1rem;
 }
 
 .field {
@@ -185,8 +188,7 @@
 
 .field input,
 .field select,
-.field textarea,
-.roleChoice {
+.field textarea {
   width: 100%;
   min-width: 0;
   min-height: 2.85rem;
@@ -205,41 +207,6 @@
 
 .field :is(input, select, textarea)[aria-invalid="true"] {
   border-color: var(--home-wine);
-}
-
-.roleLegend {
-  margin-bottom: 0.6rem;
-  font-weight: 600;
-}
-
-.roleLegend .eyebrow {
-  margin-bottom: 0.25rem;
-}
-
-.roleChoice {
-  display: flex;
-  align-items: center;
-  gap: 0.65rem;
-  cursor: pointer;
-}
-
-.roleChoice input {
-  width: 1.05rem;
-  height: 1.05rem;
-  flex-shrink: 0;
-  accent-color: var(--home-wine);
-}
-
-.roleChoice:has(:checked) {
-  border-color: var(--home-wine);
-  background: var(--home-blush);
-}
-
-.roleNote {
-  margin-top: 0.65rem;
-  color: var(--home-muted);
-  font-size: 0.87rem;
-  line-height: 1.5;
 }
 
 .fieldError {
@@ -460,14 +427,6 @@
 .admins > div + div { padding-top: 0.8rem; border-top: 1px solid var(--home-border); }
 .admins dd { min-width: 0; font-weight: 600; text-align: right; }
 
-.openSlot {
-  padding: 0.18rem 0.6rem;
-  border-radius: 2rem;
-  background: var(--home-pink);
-  color: var(--home-muted);
-  font-size: 0.8rem;
-}
-
 .emptyState {
   display: grid;
   justify-items: center;
@@ -560,6 +519,5 @@
 @media (max-width: 355px) {
   .brand { gap: 0.22rem; font-size: 0.95rem; }
   .brand img { width: 1.65rem; height: 1.65rem; }
-  .roleGrid { grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
   .field select { font-size: 0.92rem; }
 }

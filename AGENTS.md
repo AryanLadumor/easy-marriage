@@ -29,12 +29,11 @@ If documentation contains conflicting requirements, explain the conflict and ask
 - TypeScript and Node.js
 - Modular monolith
 - MongoDB Atlas
-- Amazon S3
-- MongoDB-backed background jobs
-- Separate Node.js worker
-- Single EC2 instance
-- Docker Compose and NGINX
-- No CI/CD initially
+- Better Auth with verified email
+- Private Cloudflare R2 media storage
+- Resend email delivery
+- MongoDB-backed email jobs processed in bounded batches by Vercel Cron
+- Vercel hosting
 
 Do not introduce a separate Express backend or microservices.
 
@@ -59,8 +58,8 @@ Do not introduce a separate Express backend or microservices.
 - Enforce authorization on the server.
 - Scope wedding-owned records by the authorized wedding ID.
 - Never trust client-supplied roles or wedding ownership.
-- Protect invitation tokens and private S3 files.
-- Prevent duplicate RSVP, payment, and check-in operations where required.
+- Protect invitation and gallery tokens and private R2 files.
+- Keep RSVP updates, email retries and upload completion consistent under repeated requests.
 
 ## Development Workflow
 

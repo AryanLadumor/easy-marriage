@@ -4,8 +4,8 @@ const questions = [
   ["What is EasyMarriage?", "EasyMarriage brings wedding events, tasks, guests, expenses, and invitations together in one workspace."],
   ["Can I manage multiple events within my wedding?", "Yes. One wedding can include several events, each with its own schedule and guest list."],
   ["Do guests need to create an account?", "Guests can view their invitations and RSVP through a personal link."],
-  ["Can my family help plan the wedding?", "Couples can invite family members or planners as organizers so they can help coordinate the wedding."],
-  ["Can I publish a wedding website?", "You can choose a theme and publish selected wedding details. Private RSVPs and galleries use invitation-based access."],
+  ["Can my family help plan the wedding?", "Admins can invite family members and trusted friends as Managers so they can help coordinate the wedding."],
+  ["Can I publish a wedding website?", "You can choose a theme and publish selected wedding details. RSVPs use private invitations, and you can share the gallery through its own link."],
   ["How can I request early access?", "Early-access requests aren’t open yet."],
 ] as const;
 

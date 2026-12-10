@@ -1,427 +1,3562 @@
-# EasyMarriage — API Design
-**Version 1.0 | 3 December 2026 | Solo-developer edition**
-
-Based on frozen PRD v1.1, Simple SDD v1.1 and Simple Database Design v1.0. This document defines what the frontend sends to the backend, what comes back, and the rules the backend follows. All 19 features stay in scope; no Express server, microservices, Redis or CI/CD is added.
-
-## 1. How our APIs work
-
-Browser → NGINX → Next.js Route Handler → feature service → MongoDB Atlas. The service can also use S3 or save a job for the Node.js worker. A Server Component can call the service directly; it does not need to make an HTTP request to its own app. Server Actions are optional for internal forms and must use the same checks. Build one service per feature, not a separate backend per feature.
-
-### Basic rules
-
-- All application routes below start with `/api/v1`. The tables use paths relative to that prefix, unless a full path is shown. Successful responses are HTTP 200 unless a different status is stated. `:id` means a dynamic path parameter, implemented as `[id]` in Next.js.
-- `GET` reads; `POST` creates or performs an action; `PATCH` edits selected fields; `PUT` replaces a small complete state; `DELETE` removes or revokes a record as specified.
-- JSON requests use `Content-Type: application/json`. S3 uploads are the exception. IDs in examples are readable placeholders; validate actual ObjectIds and preserve the Better Auth user ID type.
-- Return only fields needed by the screen. Do not return token hashes, internal storage keys, password data or raw database documents. Dates are ISO 8601 UTC; `primaryDate` is a wedding-local calendar date (`YYYY-MM-DD`). Money is integer paise (INR for the pilot).
-
-### Who can call an API?
-
-| Access | Meaning |
-|---|---|
-| A | Bride or Groom, active admin membership |
-| M | Admin or active Organizer, same wedding |
-| U | Verified authenticated account; membership may not exist yet |
-| G | Valid guest invitation session; only its allowed events |
-| P | Valid photographer upload grant; only its gallery |
-| Public | No login; deliberately public content only |
-
-On every protected call, check the session or capability and resolve the wedding on the server. Never trust `weddingId`, roles, creator IDs or counters supplied by the browser. Guests and photographers use separate credentials, not Better Auth accounts.
-
-## 2. Common request and response format
-
-Use a single small response helper in Next.js. Better Auth keeps its own native response format; S3 and provider callbacks follow their own protocols.
-
-```json
-// Successful creation: HTTP 201
-{"data":{"id":"event_1","name":"Reception"}}
-
-// Failed validation: HTTP 400
-{"error": {"code": "VALIDATION_ERROR", "message": "Check the form.", "fields": {"name": "Required"}}, "requestId": "req_123"}
-
-// List: HTTP 200
-{"data":[{"id":"event_1","name":"Reception"}],"page":{"nextCursor":null,"hasMore":false}}
-```
-
-| Status | When to return it |
-|---|---|
-| 200 | Read, update or repeated successful action |
-| 201 / 202 | Record created / work safely queued (not yet delivered) |
-| 204 | Successful deletion or revocation with no response body |
-| 400 | Invalid ID, fields, dates, count or unsupported value |
-| 401 | Missing, expired or invalid session/guest/upload credential |
-| 403 | Valid identity, but not allowed to perform the action |
-| 404 | Missing resource or resource outside the caller's allowed wedding/events |
-| 409 | Duplicate, occupied admin slot, stale version or capacity conflict |
-| 413 / 429 | Upload/body too large / rate limit reached (include Retry-After for 429) |
-| 500 / 503 | Unexpected error / dependency temporarily unavailable |
-
-### Lists, validation and repeat requests
-
-`GET /api/v1/tasks?status=pending&limit=25&cursor=...` returns a page. Use default 25, maximum 100, stable sorting (date plus ID), and opaque cursors tied to the filters. Guests and photos also use search/filter parameters. Small summary endpoints return one object, not a page.
-
-Use Zod at the boundary. Reject unknown write fields, invalid references and negative counts. For PATCH, omitted means unchanged; null clears only an optional field explicitly allowed to be cleared. Do not pass arbitrary filter objects to MongoDB. Trim strings, cap text lengths and validate URLs.
-
-For repeated check-ins, invitation sends and uploads, accept a stable `requestId` (UUID) from the client. Store the action/result or job key so retrying does not create another effect. Same ID with a different payload returns 409. Ordinary CRUD creates should disable double-submit in the UI; use idempotency where duplicate payments or records would be harmful. Private responses use `Cache-Control: private, no-store`.
-
-## 3. Login, wedding setup and members (M01–M03)
-
-Better Auth handles login, registration, verification, reset password, session and logout at `/api/auth/[...all]`. Use its official client methods, such as `signUp.email`, `signIn.email`, `signOut` and `getSession`, rather than recreating these endpoints. Use secure HttpOnly cookies and verified email; password reset revokes old sessions. The application reads the current active membership separately on every protected call.
-
-| Method and path | Who | Input → result |
-|---|---|---|
-| GET /me | U | No body → safe account + membership or null |
-| POST /weddings | U | brideName, groomName, primaryDate, timezone, ownRole → wedding + membership (201) |
-| GET /weddings/current | M | No body → wedding details |
-| PATCH /weddings/current | A | `expectedWeddingId` plus one or more of `brideName`, `groomName`, `primaryDate`, `timezone`, `description` → updated wedding |
-| POST /weddings/current/cover | A | capped multipart image → validated cover reference (201) |
-| GET /memberships | M | status filter → members (limited contact fields) |
-| POST /membership-invitations | A | email, role, requestId → invitation ID + queued email (201) |
-| GET /membership-invitations | A | status filter → pending/used/revoked invites, no secrets |
-| DELETE /membership-invitations/:id | A | Revoke unused invite → 204 |
-| POST /membership-invitations/accept | U | token → joined membership (200) |
-| DELETE /memberships/:id | A | Revoke organizer → 204 |
-
-**Example: create wedding**
-```json
-{"brideName": "Priya", "groomName": "Rohan", "primaryDate": "2027-02-10", "timezone": "Asia/Kolkata", "ownRole": "bride"}
-```
-
-For updates, resolve the wedding from the caller’s active admin membership. Use `expectedWeddingId` only to confirm that the form showed that wedding. A mismatch returns `409 WEDDING_CHANGED` without saving. Omitted fields retain their current values.
-
-Create the wedding and first membership together in a transaction. The second admin joins later. `ownRole` must be bride or groom. Return 409 if the account already belongs to a wedding. Joining requires a valid unused invite, matching verified email, a free admin slot (if relevant) and no active membership elsewhere. Use unique partial indexes; accept and consume the invite in one transaction. Organizer removal does not delete expenses or task history; unassign their current tasks or mark them unavailable, revoke access and record the action. Do not expose a general admin-removal endpoint; handle occupied admin replacement through the verified recovery process from the PRD.
-
-Pilot onboarding is controlled by the developer (allowlisted accounts or manual enrollment); this is not an extra end-user role. Membership invitation email jobs carry an encrypted, short-lived delivery payload, not a plaintext token in the invitation record. Never log it.
-
-## 4. Events and tasks (M04, M06)
-
-### Events — collection: events
-
-| Method and path | Who | Input → result |
-|---|---|---|
-| GET /events | M | status, from, to, limit, cursor → event list |
-| POST /events | M | name, description, startAt, endAt?, venue, isPublic → event (201) |
-| GET /events/:id | M | event ID → event details |
-| PATCH /events/:id | M | editable fields, optional livestream settings → event |
-| POST /events/:id/cancel | M | optional reason, requestId → cancelled event |
-
-```json
-{"name": "Reception", "startAt": "2027-02-10T13:30:00Z", "endAt": "2027-02-10T17:30:00Z", "venue": {"name": "City Hall", "address": "Ahmedabad"}, "isPublic": true}
-```
-
-Start must be before end if supplied; store UTC and render using the wedding time zone. Event overlaps are allowed. Cancellation keeps tasks, payments and attendance history; stops new RSVP/check-ins and supersedes future reminders. Notify affected invitees when an event is cancelled or its time/venue materially changes; save notification intent with the event change. Preserve existing RSVPs. Public event visibility is not invitation eligibility. Optional livestreamUrl and livestreamVisibility (`public` or `invited`) live on the event, not in a separate streaming API.
-
-### Tasks — collection: tasks
-
-| Method and path | Who | Input → result |
-|---|---|---|
-| GET /tasks | M | eventId, status, priority, assignedToUserId, dueBefore, cursor → tasks |
-| POST /tasks | M | title, description?, eventId?, assignedToUserId?, dueAt, priority → task (201) |
-| GET /tasks/:id | M | task ID → task |
-| PATCH /tasks/:id | M | editable fields, status pending/in_progress → task |
-| POST /tasks/:id/complete | M | no body → completed task |
-| POST /tasks/:id/reopen | M | no body → pending task |
-
-Priority: low, medium, high. Status: pending, in_progress, completed. Assignee must be an active member of this wedding; optional event must belong to it. Completion records the actual acting user and timestamp, even if they were not the assignee. Completing twice is a no-op; reopening clears current completion fields and keeps audit history. Recompute reminders on assignment or due-date changes. Do not add subtasks, dependencies or comments.
-
-## 5. Expenses and vendors (M07–M08)
-
-### Expenses — collection: expenses
-
-| Method and path | Who | Input → result |
-|---|---|---|
-| GET /expenses | M | eventId, payerUserId, category, from, to, cursor → list |
-| POST /expenses | M | amountMinor, currency, category, paidAt, payerUserId, eventId?, vendorId?, description?, requestId → expense (201) |
-| GET /expenses/:id | M | expense details and receipt IDs |
-| PATCH /expenses/:id | M | corrected payment fields → updated expense |
-| DELETE /expenses/:id | M | void record, retain audit → 204 |
-| GET /expenses/summary | M | same filters → total and event/category/payer breakdown |
-| POST /expenses/:id/receipts | M | multipart file → validated receipt reference (201) |
-| GET /expenses/:id/receipts/:receiptId | M | authorized short-lived download URL |
-| DELETE /expenses/:id/receipts/:receiptId | M | detach receipt, schedule cleanup → 204 |
-
-```json
-{"amountMinor": 500000, "currency": "INR", "category": "Catering", "paidAt": "2027-02-01T09:00:00Z", "payerUserId": "user_42", "eventId": "event_1", "requestId": "uuid-1"}
-```
-
-The example records INR 5,000. Require a positive safe integer and an allowed currency. One actual payment, one payer; no budgets, balance or installment schedule. Payer must belong to the wedding; preserve historical payer reference even after removal. An existing expense may retain a former payer or archived vendor. Sum non-voided records only. Store a bounded request key on the expense and enforce uniqueness within a wedding for duplicate create requests. Audit edits and voids. Receipt IDs are server-created references, not arbitrary S3 paths.
-
-### Vendors — collection: vendors
-
-| Method and path | Who | Input → result |
-|---|---|---|
-| GET /vendors | M | serviceType, eventId, search, archived, cursor → list |
-| POST /vendors | M | name, serviceType, phone?, email?, notes?, eventIds → vendor (201) |
-| GET /vendors/:id | M | vendor details |
-| PATCH /vendors/:id | M | editable contact details and eventIds → vendor |
-| POST /vendors/:id/archive | M | no body → archived vendor |
-
-All associated event IDs must belong to the wedding. Archive a vendor rather than breaking older expense references. New expenses should not reference archived vendors. No vendor accounts, marketplace, quotations or discovery.
-
-## 6. Guest and family management (M09)
-
-Collections: `guests` and `guestGroups`. Guest names and contact information are private, never returned from public routes. A family is a grouping of known guests; its invitation capacity can include unnamed additional attendees.
-
-| Method and path | Who | Input → result |
-|---|---|---|
-| GET /guests | M | search, groupId, eventId, cursor → guest list |
-| POST /guests | M | name, email?, phone?, guestGroupId? → guest (201) |
-| GET /guests/:id | M | guest and allowed-event summary |
-| PATCH /guests/:id | M | editable contact fields/group → guest |
-| DELETE /guests/:id | M | remove/archive guest, with dependency rules → 204 |
-| GET /guest-groups | M | search, cursor → groups |
-| POST /guest-groups | M | name, optional contact notes → group (201) |
-| GET /guest-groups/:id | M | group + named members |
-| PATCH /guest-groups/:id | M | name, contact notes → group |
-| DELETE /guest-groups/:id | M | archive empty/unreferenced group → 204 |
-
-```json
-{"name":"Meera Sharma","email":"meera@example.com","guestGroupId":"group_1"}
-```
-
-A guest can belong to only one family group. Adding or moving them must not make the person count twice for the same event. Group changes and invitation changes must use the same overlap rule. If a group has active invitations, reject changes that alter its eligibility until the organizer adjusts/revokes the affected event invitations. An invitation must explicitly specify its allowed count; group size alone is not the event limit.
-
-Guest removal must not silently erase attendance, RSVP history or financial records. For a linked guest, archive and revoke affected individual eligibility, or require organizer adjustment of family capacity first. If arrival or RSVP counts would become inconsistent, return 409 with a clear next action. Follow the agreed retention/deletion policy for actual personal-data erasure before the pilot; archiving is not the same as erasing data.
-
-## 7. Digital invitations (M10)
-
-An invitation belongs to one guest or one family. Each invited event has its own `eventInvitations` document, containing allowed capacity, current RSVP and current check-in. Only a valid active invitation can access these documents. All ID examples are placeholders.
-
-| Method and path | Who | Input → result |
-|---|---|---|
-| GET /invitations | M | recipient, eventId, status, cursor → invitations (no raw tokens) |
-| POST /invitations | M | recipientType, guestId or guestGroupId, events[], requestId → invitation + initial link (201) |
-| GET /invitations/:id | M | safe recipient, event eligibility and delivery state |
-| PATCH /invitations/:id/events | M | changes to event eligibility/capacity and RSVP close time → updated invitation |
-| POST /invitations/:id/send | M | email, requestId → queued delivery (202) |
-| POST /invitations/:id/link | M | no body → current private link (no-store) |
-| POST /invitations/:id/regenerate | M | requestId → new link (200) |
-| POST /invitations/:id/revoke | M | no body → revoked invitation |
-
-```json
-{"recipientType": "group", "guestGroupId": "group_1", "events": [{"eventId": "haldi_1", "maxAttendees": 2}, {"eventId": "reception_1", "maxAttendees": 4}], "requestId": "uuid-2"}
-```
-
-The create response includes `id`, `inviteUrl` and event summaries. To support automatic reminders without storing usable tokens, derive the opaque token with HMAC-SHA-256 using a dedicated server-only secret, invitation ID and a random credential nonce/version. Store its hash and the nonce/key version; the raw token is never stored in the invitation record. The server can reconstruct the same link for authorized copy/send/reminder operations. Keep the signing key outside MongoDB and retain key versions until links expire or are explicitly rotated. Use the link endpoint to copy it again. A retry of creation/regeneration with the same request ID returns the same logical result; if the credential has since rotated, return 409 rather than an obsolete link. Regeneration changes the nonce, invalidates the old link/session and preserves RSVP/check-in history. Revocation blocks future access. The worker checks current credential version and eligibility before email delivery; stale jobs are cancelled, and delivery status stays separate. Never log usable links.
-
-### Eligibility and counts
-
-Enforce one active invitation per named guest/event, including overlapping group invitations. In a transaction, serialize eligibility and group membership changes with a version update on the wedding document, then check overlaps and save changes. This simple per-wedding guard is fine for a small pilot. This avoids two simultaneous creates bypassing a simple read-before-write check. A capacity decrease cannot go below current accepted or checked-in count until an authorized correction/reset is made. Removing an invited event revokes its eligibility but keeps history. New invitations to cancelled events are rejected. Email status is separate from invitation status; queued is not delivered.
-
-## 8. Guest access and RSVP (M11, M13)
-
-Guest opens `/i/[token]`. Validate the token on the server, issue a short-lived signed HttpOnly guest cookie and redirect to a token-free private invitation page. The cookie contains only a reference to the invitation and credential version/fingerprint; the backend rechecks current token version/hash, revocation and expiry on each request. One active guest invitation per browser is enough for the pilot; opening another link replaces the guest context. Keep this cookie separate from admin login. Use same-origin checks on cookie-authenticated writes, no third-party scripts, `Referrer-Policy: no-referrer` and no caching/logging of the token URL (redact it in NGINX access logs too).
-
-| Method and path | Who | Input → result |
-|---|---|---|
-| GET /guest-access/invitation | G | recipient display name + eligible events only |
-| GET /guest-access/events/:id | G | event-invitation ID → event, RSVP, allowed count |
-| PUT /guest-access/events/:id/rsvp | G | response, attendeeCount, expectedVersion → updated RSVP |
-| GET /guest-access/events/:id/qr | G | signed QR payload for active eligible event |
-| GET /events/:id/attendance | M | expected, invited and checked-in counts |
-| PUT /event-invitations/:id/rsvp | M | response, attendeeCount, expectedVersion → manual correction |
-
-Here `:id` on guest routes means the **eventInvitation ID**, not the event ID. The organizer attendance route uses the actual event ID. A private event can be invited without being public. Cancelled, revoked or expired eligibility blocks new guest actions; past history stays readable to members. RSVP closes at an event-specific cutoff (default event start); members can correct records with an audit entry. An authorized reset to pending is allowed for members only.
-
-```json
-// Guest PUT request (family allowed up to 4)
-{"response":"accepted","attendeeCount":3,"expectedVersion":2}
-// HTTP 200 response
-{"data":{"response":"accepted","attendeeCount":3,"version":3}}
-```
-
-Accepted requires 1 to maxAttendees; declined and pending require 0. The service checks wedding, invitation, current event status, capacity and version; update only when the stored version equals `expectedVersion`. Increase version on success. Stale version returns 409 `RSVP_VERSION_CONFLICT` with instruction to reload. An exact repeat may return current state if it matches; it must never overwrite newer conflicting changes. For the pilot, perform eligibility-changing writes, RSVP and check-in inside transactions that update the same wedding eligibility revision first, then re-read current event, invitation and count state. Cancellation and revocation also use that guard. This avoids a concurrent revoke/cancel racing with a new arrival or response; retry transient write conflicts. The count/version update remains conditional. An RSVP is expected attendance, not actual arrival.
-
-## 9. QR attendance and wedding-day check-in (M16)
-
-The QR is a signed event-specific reference containing eventInvitation ID and `qrVersion`, not the guest's private RSVP link. Sign it using a separate server-only QR key and validate it only on the server. Guests may display it on their invitation page. Admin/Organizer must log in to scan or manually confirm arrivals.
-
-| Method and path | Who | Input → result |
-|---|---|---|
-| POST /check-ins/resolve | M | qrPayload, eventId → safe recipient + max/current counts |
-| GET /events/:id/check-ins | M | search, cursor → invitation attendance list for manual lookup |
-| POST /check-ins/confirm | M | eventInvitationId, eventId, addCount, requestId → new total |
-| POST /check-ins/correct | M | eventInvitationId, attendeeCount, expectedCount, reason, requestId → corrected total |
-
-**Example: four invited, three accepted, two have arrived.**
-```json
-// Confirm one additional arrival
-{"eventInvitationId": "event_inv_1", "eventId": "reception_1", "addCount": 1, "requestId": "arrival-uuid-2"}
-// HTTP 200
-{"data":{"maxAttendees":4,"rsvpCount":3,"checkedInCount":3}}
-```
-
-Scanning alone never changes attendance. `addCount` must be a positive integer; validate that current count plus arrivals does not exceed the event invitation capacity. Match the selected event and current wedding, active invitation and QR version. Manual lookup uses the same authorization and confirmation service (no QR required). A declined or pending RSVP can still be checked in if invited. A cancelled event cannot accept new arrivals.
-
-Use one atomic conditional MongoDB update to add the count and store the confirmation request ID. Store action results (ID, payload fingerprint and resulting count) so repeat requests return the prior result without increasing the count. Bound the list with a configured pilot limit; do not evict IDs during the event/retry window. Retain results in audit history if migrating to a larger design. A different payload with the same ID returns 409. Record an audit entry with actor/time in the same transaction; use the wedding eligibility guard described in section 8. Corrections set an absolute count only if expectedCount still matches; must remain between zero and capacity. To admit more people, first change the allowed capacity as an authorized organizer, not bypass the limit. A repeated scan shows the existing count; the operator must explicitly confirm new arrivals.
-
-If the camera fails, use manual search. If internet is down, keep a paper tally and enter it when online, carefully reconciling earlier confirmations. No offline sync or WebSockets in this pilot.
-
-## 10. Website, announcements and livestream (M13, M14, M19)
-
-Website builder writes presentation settings, not duplicate copies of events. Public pages read published presentation plus current public operational event data. Admins alone edit and publish design. Guest RSVP and gallery authorization are independent of whether the public site is published or whether their navigation sections are hidden.
-
-| Method and path | Who | Input → result |
-|---|---|---|
-| GET /website/draft | A | current draft and revision (initialize the default in the website editor milestone, including for existing weddings) |
-| PATCH /website/draft | A | expectedRevision, theme?, sections?, colors?, content?, slug? → saved draft |
-| POST /website/publish | A | expectedRevision → published revision + URL |
-| POST /website/unpublish | A | no body → status unpublished |
-| GET /public/weddings/:slug | Public | published public DTO only; 404 if unpublished |
-| GET /announcements | M | eventId, status, cursor → announcements |
-| POST /announcements | M | title, message, eventId?, visibility, status → announcement (201) |
-| PATCH /announcements/:id | M | editable fields → announcement |
-| DELETE /announcements/:id | M | remove/withdraw announcement → 204 |
-
-```json
-{"expectedRevision": 4, "theme": "modern-minimal", "sections": [{"key": "hero", "visible": true}, {"key": "events", "visible": true}, {"key": "gallery", "visible": false}], "colors": {"primary": "#8B5E83"}}
-```
-
-Allow only the three approved themes and nine supported section keys (hero, story, countdown, events, gallery, rsvp, livestream, announcements, contact). No duplicates or arbitrary scripts/HTML. Omit sections to keep their state/order; when supplied, include every supported section exactly once (the JSON above is an abbreviated illustration). Store draftRevision and publishedRevision separately; publish only the expected draft. Theme switches preserve content. Normalize and reserve unique slug; pilot default: lock slug after first publication to avoid broken links. Preview uses the same renderer with the draft and an admin session. Event changes appear without website republish. Start with fresh server rendering for public event data; optimize caching later. Never include guest lists, expenses, private event details or tokens in public JSON.
-
-Livestream settings use PATCH /events/:id. Accept supported YouTube video/live links only, normalize video ID, never fetch arbitrary URLs from the server. Public streams require public event visibility; invited streams need a valid eligible guest. YouTube controls playback; a shared YouTube link is not protected by EasyMarriage. Announcements marked invited are shown only to the relevant invitation scope; member-only notices stay private.
-
-## 11. Photo gallery and direct S3 uploads (M15)
-
-The web server authorizes the upload, the browser sends the file to private S3, and the worker validates and generates previews. MongoDB stores metadata. New photos stay hidden until approved. A photographer has only a restricted upload grant for one gallery.
-
-| Method and path | Who | Input → result |
-|---|---|---|
-| GET /galleries | M | eventId, cursor → galleries |
-| POST /galleries | M | eventId, name → gallery (201) |
-| GET /galleries/:id/photos | M | status, cursor → safe photo metadata |
-| PATCH /galleries/:id | M | name, status → gallery |
-| POST /galleries/:id/upload-grants | M | expiresAt → restricted link (201) |
-| DELETE /galleries/:id/upload-grants/:grantId | M | revoke grant → 204 |
-| POST /gallery-uploads/authorize | M/P | galleryId, fileName, contentType, sizeBytes, requestId → photoId + S3 POST grant (201) |
-| POST /gallery-uploads/complete | M/P | photoId → processing status (202) |
-| POST /photos/:id/publish | M | no body → published photo |
-| DELETE /photos/:id | M | hide/remove photo, queue object cleanup → 204 |
-| GET /guest-access/galleries | G | eligible galleries only |
-| GET /guest-access/galleries/:id/photos | G | cursor → published photos + short-lived thumbnails |
-| GET /guest-access/photos/:id/download | G | authorized original download URL + expiresAt |
-| GET /photos/:id/download | M | authorized original/preview URL |
-
-```json
-// Authorize request
-{"galleryId": "gallery_1", "fileName": "haldi.jpg", "contentType": "image/jpeg", "sizeBytes": 2400000, "requestId": "uuid-3"}
-// Response shape (placeholder S3 form fields)
-{"data": {"photoId": "photo_1", "upload": {"method": "POST", "url": "https://bucket.example/", "fields": {"key": "staging/unique-key", "policy": "...", "x-amz-signature": "..."}}, "expiresAt": "2027-02-10T12:10:00Z"}}
-```
-
-Issue a presigned POST with exact server-generated staging key, allowed size and short expiry. Reserve quota and pending photo record; repeated authorize uses the same logical upload. Browser sends all returned fields plus file to S3. Complete verifies grant/membership, pending photo ownership, object size and actual content through the worker. Copy the validated bytes to a different final key (or pin a specific S3 version) so replaying an upload grant cannot overwrite a published original. Worker records ready or rejected; publish only ready photos. Repeated completion does not create another job. Clean abandoned staging files. Validate type by decoding, not only extension; cap dimensions and processing concurrency. Guest download checks current invitation, event eligibility, gallery and published photo each time; signed URLs can be reused until expiry, so keep expiry short.
-
-## 12. Dashboards, notifications and supporting files (M05, M12, M17, M18)
-
-Dashboards read existing collections. They do not create a separate database copy of the wedding. Only active members see operational data.
-
-| Method and path | Who | Input → result |
-|---|---|---|
-| GET /dashboards/planning | M | upcoming events, task counts, actual spending, RSVP summaries |
-| GET /dashboards/wedding-day | M | optional date/eventId → active/next events, urgent tasks, attendance |
-| GET /notifications | M | unread, cursor → current user's notifications |
-| PATCH /notifications/:id | M | read: true/false → own notification |
-| POST /notifications/read-all | M | no body → count updated |
-| POST /invitations/:id/remind | M | requestId → queued reminder (202) |
-| GET /invitations/:id/deliveries | M | delivery attempts, status and safe failure reason |
-| POST /website/assets | A | multipart image → validated draft image reference (201) |
-| DELETE /website/assets/:id | A | remove unused draft image (not published asset) → 204 |
-| GET /public/weddings/:slug/assets/:id | Public | only referenced published image → short-lived redirect/stream |
-| GET /api/health (full path) | Public | minimal liveness status, no secrets |
-
-**Example planning response**
-```json
-{"data": {"tasks": {"pending": 8, "inProgress": 2, "completed": 5}, "expenses": {"totalMinor": 1250000, "currency": "INR"}, "attendance": {"invited": 120, "accepted": 93, "checkedIn": 0}, "upcomingEvents": []}}
-```
-
-Attendance totals in a wedding-wide summary are event-attendee places, not unique people; label them clearly. Per-event totals sum active invitation capacities and accepted responses; separately show historical arrivals for revoked/cancelled eligibility where relevant, not as new expected attendance. Wedding-day dashboard polls every 10–15 seconds; scanner confirmation is immediate. Time windows use wedding timezone. Include member announcements and next event when none is active.
-
-For small receipts, wedding cover images and website images, a capped multipart request through Next.js is simpler than another general-purpose upload API. Validate content and size, generate server-owned S3 key/reference, store in the expense, wedding cover or website draft asset list, never accept a raw client S3 key. Public images are served only while referenced in the published snapshot; avoid deleting images still in use. Private originals, receipts, and draft previews stay protected. Configure NGINX and application body limits to agree.
-
-SES delivery events can be consumed by a small internal worker integration (e.g., verified SNS webhook at `/api/v1/internal/email-events` if configured); verify provider signature, expected topic and deduplicate event IDs. Never accept a public request claiming an email was delivered. Worker/job processing has no public API. Keep failures visible in logs/delivery status; manual retries should use a controlled operator script rather than a public admin job console.
-
-## 13. How to implement it in Next.js
-
-Start with three files per feature, adding more only when needed: model, validation, service. Route handlers stay small. No mandatory controller, repository, use-case and adapter class for every simple operation.
+# EasyMarriage
+## REST API Design Document
+
+**Version:** V1  
+**Architecture:** Modular Monolith  
+**Backend:** Next.js Route Handlers + Node.js  
+**API Style:** REST  
+**Authentication:** Better Auth email/password with database-backed sessions  
+**Validation:** Zod  
+**Database:** MongoDB Atlas + Mongoose  
+**Status:** API Design Baseline
+
+---
+
+# 1. Purpose
+
+This document defines the REST API design for **EasyMarriage V1**.
+
+It covers:
+
+- API conventions
+- Authentication
+- Authorization
+- Request and response structures
+- Error format
+- Pagination
+- Filtering
+- Wedding APIs
+- Member-management APIs
+- Event APIs
+- Task APIs
+- Guest APIs
+- Invitation and RSVP APIs
+- Expense APIs
+- Vendor APIs
+- Wedding website APIs
+- Gallery and photo APIs
+- Livestream APIs
+- Background email APIs
+- Internal cron APIs
+
+The API layer should remain thin.
+
+The general request flow is:
 
 ```text
-src/
-  app/api/auth/[...all]/route.ts
-  app/api/v1/events/route.ts
-  app/api/v1/events/[id]/route.ts
-  app/api/v1/guest-access/events/[id]/rsvp/route.ts
-  modules/events/event.model.ts
-  modules/events/event.validation.ts
-  modules/events/event.service.ts
-  lib/auth.ts
-  lib/db.ts
-  lib/api.ts
-  worker/index.ts
+HTTP Request
+    ↓
+Route Handler
+    ↓
+Authentication
+    ↓
+Authorization
+    ↓
+Zod Validation
+    ↓
+Service Layer
+    ↓
+Mongoose / External Provider
+    ↓
+HTTP Response
 ```
 
-```ts
-// app/api/v1/events/route.ts (illustrative skeleton)
-import { requireMember } from '@/lib/auth';
-import { createEventSchema } from '@/modules/events/event.validation';
-import { createEvent } from '@/modules/events/event.service';
-import { apiError, ok } from '@/lib/api';
+---
 
-export async function POST(request: Request) {
-  try {
-    const actor = await requireMember(request); // active membership
-    const input = createEventSchema.parse(await request.json());
-    const event = await createEvent(actor, input); // scoped write
-    return ok(event, 201); // safe DTO, not raw document
-  } catch (error) {
-    return apiError(error); // controlled status + safe message
+# 2. API Design Principles
+
+## 2.1 Explicit REST APIs
+
+Even though frontend and backend live inside the same Next.js application, major application operations should use explicit backend endpoints.
+
+This gives us:
+
+- Clear frontend/backend boundaries
+- Easier testing
+- Easier debugging
+- Better security review
+- Potential future mobile-client compatibility
+- Clearer educational architecture
+
+---
+
+## 2.2 Thin Route Handlers
+
+Route handlers should not contain major business logic.
+
+Example:
+
+```text
+POST /api/tasks
+```
+
+should roughly:
+
+```text
+Authenticate
+↓
+Resolve Wedding
+↓
+Validate Body
+↓
+TaskService.createTask(...)
+↓
+Return Response
+```
+
+The route should not directly implement every business rule.
+
+---
+
+## 2.3 Wedding Context Comes From Authentication
+
+For private APIs, do not trust:
+
+```text
+weddingId
+```
+
+sent by the client.
+
+The backend determines the current Wedding through:
+
+```text
+Session
+   ↓
+User
+   ↓
+Wedding Membership
+   ↓
+Wedding
+```
+
+Therefore private requests generally do not contain `weddingId`.
+
+---
+
+# 3. API Base Path
+
+All application APIs use:
+
+```text
+/api
+```
+
+Example:
+
+```text
+/api/auth/sign-in/email
+/api/events
+/api/guests
+```
+
+Existing wedding workspace endpoints retain their `/api/v1` URLs. Other routes below retain their documented paths.
+
+If a public external API is introduced later, explicit versioning can be added then.
+
+---
+
+# 4. API Surface Categories
+
+There are four categories.
+
+```text
+/api/auth/*
+```
+
+Authentication endpoints.
+
+```text
+/api/*
+```
+
+Authenticated Wedding Member APIs.
+
+```text
+/api/public/*
+```
+
+Unauthenticated public/token-protected APIs.
+
+```text
+/api/internal/*
+```
+
+System-only APIs such as cron processing.
+
+---
+
+# 5. HTTP Method Conventions
+
+Use:
+
+```text
+GET
+```
+
+Read data.
+
+```text
+POST
+```
+
+Create a resource or trigger an action.
+
+```text
+PATCH
+```
+
+Partially update a resource.
+
+```text
+DELETE
+```
+
+Delete/archive a resource.
+
+We will generally avoid `PUT` because most application updates are partial.
+
+---
+
+# 6. Successful Response Format
+
+For individual resources:
+
+```json
+{
+  "data": {
+    "...": "..."
   }
 }
 ```
 
-These are planned helpers, not a drop-in implementation. The service must enforce authorization even if called by a Server Action or Server Component. A scoped update should include `{ _id: id, weddingId: actor.weddingId }` in the database filter. For cookie-authenticated mutations, enforce allowed origins/CSRF protection. Validate route IDs and body, cap query sizes, and rate limit auth/guest/QR/upload/send endpoints. Use the Node.js runtime for Mongoose/AWS integrations. Never send stack traces, raw secrets, or database errors to the browser. Use request IDs in logs and return safe error codes.
+For collections:
 
-### Simple build order
+```json
+{
+  "data": [
+    {},
+    {}
+  ],
+  "pagination": {
+    "page": 1,
+    "limit": 50,
+    "total": 186,
+    "totalPages": 4
+  }
+}
+```
 
-| Stage | First working APIs |
-|---|---|
-| 1 | Auth, /me, wedding creation, membership invites, basic durable email job |
-| 2 | Events, tasks, expenses, vendors, planning dashboard |
-| 3 | Guests, groups, invitations, guest access, RSVP |
-| 4 | Website draft, publish, public pages, announcements |
-| 5 | QR check-in, gallery uploads/downloads, livestream, wedding-day dashboard |
-| 6 | Remaining reminders, delivery tracking, tests and pilot hardening |
+For action endpoints where no resource needs returning:
 
-## 14. Tests and decisions before launch
+```json
+{
+  "success": true
+}
+```
 
-Use Postman or a small HTTP test suite to verify these contracts; run database integration tests for race conditions. A basic authenticated happy path is not enough.
+---
 
-| Test | Expected result |
-|---|---|
-| Organizer attempts website publish | 403; no changes |
-| User reads expense from another wedding | 404; no private information |
-| Two accounts accept the same admin slot | One succeeds; other 409 |
-| Invalid/expired guest link | 401; no private information |
-| Guest requests uninvited event or photo | 404 |
-| Family of four RSVPs for five | 400 or 409 if capacity changed; no write |
-| Two RSVP writes with same version | One wins; conflicting write gets 409 |
-| Same QR confirmation retried | Same result; no extra arrivals |
-| Two scanners exceed remaining capacity | One succeeds; other 409 |
-| Website draft changed without publish | Public design remains unchanged |
-| Unpublished website / existing private invite | Public 404; valid private invitation still works |
-| Photo upload not approved | Guest cannot see/download it |
-| Worker or SES unavailable | Job remains durable; status not falsely delivered |
-| Event cancellation / reschedule | No new attendance for cancelled event; stale reminder superseded |
+# 7. Error Response Format
 
-### Defaults and small additions to the database design
+All APIs should use a consistent error structure.
 
-This API design uses Better Auth, Mongoose, Zod and SES as the existing recommended defaults, not newly confirmed technology choices. To make contracts precise, add small fields where necessary: invitation credential nonce/key version/expiry and RSVP cutoff, wedding eligibility revision for concurrent edits, check-in request result metadata, expense void/request key and receipt references, website draft revision and asset references, livestream visibility, and upload staging metadata/quota. No new user-facing modules or required collections. Serialize group membership and invitation writes with a shared wedding-level revision in the same transaction, so concurrent group moves cannot bypass event overlap checks. Retain job idempotency and leases; keep sensitive delivery payloads encrypted and expiring. Default choices: stable slug after first publish, INR-only pilot, one guest cookie context, no silent link rotation; reconstructible HMAC invitation tokens (hash plus nonce/key version, no plaintext). Confirm these while coding; they do not change the frozen scope.
+Example:
 
-Before real weddings, set domain, Atlas tier/backups, retention/deletion policy, expiry periods, RSVP cutoffs, rate limits, upload quotas and recovery process. One EC2 instance remains a single point of failure; the API design is not a high-availability guarantee. No code has been implemented or tested here: this is the contract to build against.
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Invalid request data",
+    "details": {
+      "email": "Invalid email address"
+    }
+  }
+}
+```
 
-### References
+---
 
-- Next.js Route Handlers: https://nextjs.org/docs/app/getting-started/route-handlers
-- Next.js authentication: https://nextjs.org/docs/app/guides/authentication
-- Next.js backend guide: https://nextjs.org/docs/app/guides/backend-for-frontend
-- Better Auth email/password: https://better-auth.com/docs/authentication/email-password
-- MongoDB atomic updates: https://www.mongodb.com/docs/manual/core/write-operations-atomicity/
-- S3 POST policy: https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sigv4-HTTPPOSTConstructPolicy.html
+# 8. Standard Error Codes
+
+Recommended application codes:
+
+```text
+VALIDATION_ERROR
+
+UNAUTHENTICATED
+
+FORBIDDEN
+
+NOT_FOUND
+
+CONFLICT
+
+INVALID_TOKEN
+
+TOKEN_EXPIRED
+
+RATE_LIMITED
+
+UPLOAD_ERROR
+
+EXTERNAL_SERVICE_ERROR
+
+INTERNAL_ERROR
+```
+
+Business-specific codes may additionally exist.
+
+Examples:
+
+```text
+EMAIL_ALREADY_EXISTS
+
+ALREADY_HAS_WEDDING
+
+LAST_ADMIN
+
+GUEST_LIMIT_EXCEEDED
+
+INVITATION_ALREADY_ACCEPTED
+```
+
+---
+
+# 9. HTTP Status Codes
+
+Use normal HTTP semantics.
+
+```text
+200 OK
+```
+
+Successful read/update/action.
+
+```text
+201 Created
+```
+
+Resource created.
+
+```text
+204 No Content
+```
+
+Successful deletion where response body is unnecessary.
+
+```text
+400 Bad Request
+```
+
+Malformed/invalid input.
+
+```text
+401 Unauthorized
+```
+
+No valid authentication session.
+
+```text
+403 Forbidden
+```
+
+Authenticated but insufficient permission.
+
+```text
+404 Not Found
+```
+
+Resource unavailable or inaccessible.
+
+```text
+409 Conflict
+```
+
+Business-state conflict.
+
+```text
+429 Too Many Requests
+```
+
+Rate limit exceeded.
+
+```text
+500 Internal Server Error
+```
+
+Unexpected application error.
+
+```text
+502/503
+```
+
+May be used when an external provider is temporarily unavailable.
+
+---
+
+# 10. Authentication Cookie
+
+Better Auth issues and clears the session cookie. The browser sends it automatically with authenticated requests. Use the library's production HTTPS cookie settings. The frontend does not read the session token with JavaScript.
+
+Better Auth owns the native request and response shapes for its routes under `/api/auth/[...all]`. The application API conventions in this document apply to the Wedding Member and guest APIs.
+
+---
+
+# 11. Authentication APIs
+
+## POST `/api/auth/sign-up/email`
+
+The frontend calls Better Auth's `signUp.email` with the member name, email, password and the verification callback URL.
+
+### Request
+
+```json
+{
+  "name": "Akshay Saini",
+  "email": "akshay@example.com",
+  "password": "strong-password",
+  "callbackURL": "/login"
+}
+```
+
+Successful signup starts email verification without signing the member in. The verification link is handled by `GET /api/auth/verify-email`. Better Auth handles resend through `POST /api/auth/send-verification-email`. The local EasyMarriage development outbox provides the verification link. Production delivery through Resend is planned.
+
+---
+
+# 12. Login
+
+## POST `/api/auth/sign-in/email`
+
+Use Better Auth's `signIn.email` with email and password. Successful sign-in requires a verified address and establishes a session. Use `GET /api/auth/get-session` or the Better Auth client for the native session lookup. Domain routes resolve the active WeddingMembership after checking the session.
+
+---
+
+# 13. Logout
+
+## POST `/api/auth/sign-out`
+
+Use Better Auth's `signOut` so the library invalidates the session and clears the cookie.
+
+---
+
+# 14. Current User
+
+## GET `/api/me`
+
+Use Better Auth's `get-session` endpoint for the native session and user response. This application endpoint resolves the current verified Better Auth account and its Wedding membership separately.
+
+### Response
+
+```json
+{
+  "data": {
+    "user": {
+      "id": "userId",
+      "name": "Akshay Saini",
+      "email": "akshay@example.com"
+    },
+    "membership": {
+      "role": "ADMIN"
+    },
+    "wedding": {
+      "id": "weddingId",
+      "brideName": "Princi",
+      "groomName": "Akshay",
+      "weddingDate": "2027-02-14"
+    }
+  }
+}
+```
+
+If user does not yet belong to a Wedding:
+
+```json
+{
+  "data": {
+    "user": {
+      "id": "userId",
+      "name": "Akshay Saini",
+      "email": "akshay@example.com"
+    },
+    "membership": null,
+    "wedding": null
+  }
+}
+```
+
+---
+
+# 15. Forgot Password
+
+## POST `/api/auth/request-password-reset`
+
+Use Better Auth's password reset request with the email address and an allowed reset-page redirect. The production integration will configure the Better Auth callback to send the reset URL through Resend. The UI should use a generic acknowledgement so it does not confirm whether an account exists.
+
+---
+
+# 16. Reset Password
+
+## POST `/api/auth/reset-password`
+
+Use the Better Auth client with the token and new password. Better Auth validates expiry, consumes the token and updates the credential. The app does not implement its own reset token endpoint or storage.
+
+---
+
+# 17. Wedding Creation
+
+## POST `/api/v1/weddings`
+
+A verified Better Auth session is required. The account must have no active Wedding Membership.
+
+### Request
+
+```json
+{
+  "brideName": "Princi",
+  "groomName": "Akshay",
+  "title": "Akshay & Princi",
+  "description": "We are getting married!",
+  "primaryDate": "2027-02-14",
+  "timezone": "Asia/Kolkata",
+  "location": { "city": "Dehradun" }
+}
+```
+
+The wedding city or location is required. Title and description are optional. The server saves the Wedding and initial Admin membership atomically. The client does not submit a role. Website slug and gallery credentials are initialized in their feature milestones.
+
+### Response
+
+HTTP 201 returns `data.wedding` and `data.membership`. The membership includes its ID and `role: "admin"`. A duplicate creation attempt returns 409 `WEDDING_ALREADY_EXISTS`.
+
+---
+
+# 18. Get Wedding
+
+## GET `/api/v1/weddings/current`
+
+Returns the current Wedding, membership role and administrator summaries. An authenticated account without a wedding receives 404 `WEDDING_NOT_FOUND`. Older weddings may omit title and location. The response exposes no gallery or invitation credentials.
+
+---
+
+# 19. Update Wedding
+
+## PATCH `/api/v1/weddings/current`
+
+Both Admins and Managers can update the wedding resolved from their active membership. Include `expectedWeddingId` and at least one supported detail field. The identifier detects stale edits and does not select a wedding for authorization.
+
+```json
+{
+  "expectedWeddingId": "507f1f77bcf86cd799439011",
+  "description": "Updated welcome message",
+  "primaryDate": "2027-02-14",
+  "location": { "city": "Dehradun" }
+}
+```
+
+Send only changed fields. An empty title or description clears it. A location update requires a non-empty city or location. Legacy weddings can be updated before a location is available. A mismatched wedding returns 409 `WEDDING_CHANGED`. Any future website slug stays stable when wedding names or dates change.
+
+---
+
+# 20. Wedding Dashboard
+
+## GET `/api/dashboard`
+
+Authentication required.
+
+Returns aggregated dashboard information.
+
+### Response
+
+```json
+{
+  "data": {
+    "countdown": {
+      "weddingDate": "2027-02-14",
+      "daysRemaining": 42
+    },
+    "summary": {
+      "events": 6,
+      "tasks": {
+        "total": 48,
+        "completed": 32
+      },
+      "guests": 186,
+      "rsvps": {
+        "pending": 54,
+        "attending": 120,
+        "notAttending": 12
+      },
+      "totalExpensePaise": 124500000,
+      "vendors": 8
+    },
+    "upcomingEvents": [],
+    "upcomingTasks": []
+  }
+}
+```
+
+The dashboard endpoint is intentionally an aggregation endpoint.
+
+This is preferable to requiring the frontend to make 8 independent requests.
+
+---
+
+# 21. Wedding Members
+
+## GET `/api/members`
+
+Authentication required.
+
+Admin and Manager can view members.
+
+### Response
+
+```json
+{
+  "data": [
+    {
+      "membershipId": "...",
+      "user": {
+        "id": "...",
+        "name": "Akshay Saini",
+        "email": "akshay@example.com"
+      },
+      "role": "ADMIN",
+      "joinedAt": "..."
+    }
+  ]
+}
+```
+
+---
+
+# 22. Invite Wedding Member
+
+## POST `/api/members/invitations`
+
+**Admin only.**
+
+### Request
+
+```json
+{
+  "email": "rahul@example.com",
+  "role": "MANAGER"
+}
+```
+
+### Behaviour
+
+```text
+Check Admin
+↓
+Normalize Email
+↓
+Ensure not already member
+↓
+Ensure no pending duplicate invite
+↓
+Create secure invitation token
+↓
+Create invitation record
+↓
+Send email immediately through Resend
+```
+
+### Response
+
+```json
+{
+  "data": {
+    "id": "invitationId",
+    "email": "rahul@example.com",
+    "role": "MANAGER",
+    "status": "PENDING",
+    "expiresAt": "..."
+  }
+}
+```
+
+---
+
+# 23. List Pending Member Invitations
+
+## GET `/api/members/invitations`
+
+Admin only.
+
+Returns pending invitations for the current Wedding.
+
+---
+
+# 24. Revoke Member Invitation
+
+## DELETE `/api/members/invitations/:invitationId`
+
+Admin only.
+
+Marks invitation:
+
+```text
+REVOKED
+```
+
+rather than necessarily deleting it.
+
+---
+
+# 25. Get Public Member Invitation
+
+## GET `/api/public/member-invitations/:token`
+
+No authentication required.
+
+Returns enough information to render the invitation page.
+
+### Response
+
+```json
+{
+  "data": {
+    "email": "rahul@example.com",
+    "role": "MANAGER",
+    "wedding": {
+      "brideName": "Princi",
+      "groomName": "Akshay",
+      "weddingDate": "2027-02-14"
+    },
+    "requiresLogin": true
+  }
+}
+```
+
+Do not expose internal Wedding information unnecessarily.
+
+---
+
+# 26. Accept Wedding Member Invitation
+
+## POST `/api/member-invitations/:token/accept`
+
+A verified Better Auth session is required.
+
+### Behaviour
+
+```text
+Validate invitation
+↓
+Validate current user's verified email matches invitation email
+↓
+Ensure user has no membership
+↓
+Create membership
+↓
+Mark invitation ACCEPTED
+```
+
+### Response
+
+```json
+{
+  "data": {
+    "weddingId": "...",
+    "role": "MANAGER"
+  }
+}
+```
+
+### Errors
+
+```text
+INVALID_TOKEN
+TOKEN_EXPIRED
+INVITATION_ALREADY_ACCEPTED
+ALREADY_HAS_WEDDING
+INVITATION_EMAIL_MISMATCH
+```
+
+---
+
+# 27. Change Member Role
+
+## PATCH `/api/members/:membershipId`
+
+Admin only.
+
+### Request
+
+```json
+{
+  "role": "ADMIN"
+}
+```
+
+or:
+
+```json
+{
+  "role": "MANAGER"
+}
+```
+
+Backend must ensure Wedding never ends with zero Admins.
+
+---
+
+# 28. Remove Wedding Member
+
+## DELETE `/api/members/:membershipId`
+
+Admin only.
+
+### Possible Errors
+
+```text
+LAST_ADMIN
+NOT_FOUND
+FORBIDDEN
+```
+
+Successful removal immediately invalidates Wedding access for that User.
+
+Existing auth session itself may remain valid, but `/api/me` will then show no Wedding membership.
+
+---
+
+# 29. Events
+
+## GET `/api/events`
+
+Authentication required.
+
+### Query Parameters
+
+```text
+includeArchived=false
+```
+
+Optional:
+
+```text
+from
+to
+```
+
+### Response
+
+```json
+{
+  "data": [
+    {
+      "id": "...",
+      "name": "Mehendi",
+      "type": "MEHENDI",
+      "startsAt": "...",
+      "endsAt": "...",
+      "venueName": "Royal Garden",
+      "address": "...",
+      "dressCode": "Green / Traditional"
+    }
+  ]
+}
+```
+
+Default ordering:
+
+```text
+startsAt ASC
+```
+
+---
+
+# 30. Create Event
+
+## POST `/api/events`
+
+Authentication required.
+
+Implementation notes (2026-09-16): Admins and Managers are allowed. `name` and
+`startsAt` are required; `type` is optional, matching the database design.
+Optional text fields can be cleared with an empty string, and `endsAt` with null.
+Timestamps must be ISO date-times with an explicit offset (including Z). If
+present, the end must be strictly after the start. Cover uploads are deferred.
+
+
+### Request
+
+```json
+{
+  "name": "Mehendi",
+  "type": "MEHENDI",
+  "startsAt": "2027-02-12T10:30:00.000Z",
+  "endsAt": "2027-02-12T14:30:00.000Z",
+  "venueName": "Royal Garden",
+  "address": "Dehradun",
+  "description": "...",
+  "dressCode": "Green / Traditional"
+}
+```
+
+### Response
+
+```text
+201 Created
+```
+
+with created Event.
+
+---
+
+# 31. Get Event
+
+## GET `/api/events/:eventId`
+
+Authentication required.
+
+Backend queries using:
+
+```text
+_id + currentWeddingId
+```
+
+---
+
+# 32. Update Event
+
+## PATCH `/api/events/:eventId`
+
+Authentication required.
+
+Allows partial updates.
+
+The resulting start/end pair is validated after merging changes. Archived events
+are read-only. A concurrent modification detected during the update returns
+CONFLICT; reload the event before retrying. Client-supplied wedding IDs are rejected.
+
+
+---
+
+# 33. Archive Event
+
+## DELETE `/api/events/:eventId`
+
+Authentication required.
+
+This does not physically delete the Event.
+
+Instead:
+
+```text
+archivedAt = now
+```
+
+### Response
+
+```json
+{
+  "success": true
+}
+```
+
+---
+
+# 34. Tasks
+
+## GET `/api/tasks`
+
+Authentication required.
+
+### Supported Query Parameters
+
+```text
+page
+limit
+
+status
+priority
+eventId
+assignedMembershipId
+mine=true
+```
+
+Example:
+
+```text
+GET /api/tasks?status=TODO&mine=true&page=1&limit=50
+```
+
+### Implemented V1 behaviour (2026-09-16)
+
+- Admins and Managers have the same task permissions. Wedding scope comes from
+  authenticated membership. Missing or cross-wedding resources return `NOT_FOUND`.
+- The list response uses `{ data, pagination: { page, limit, total, totalPages } }`.
+  Page defaults to 1 (maximum 100000); limit defaults to 20 (maximum 100).
+  Ordering is newest creation first, with ID as a stable tie-breaker.
+- `mine=true` means the caller's current membership ID; `mine=false` disables it.
+  Filters combine with AND. A conflicting explicit assignee and `mine=true`
+  produce no matches. `eventId=none` selects general wedding tasks, and
+  `assignedMembershipId=none` selects unassigned tasks.
+- Responses include task fields and nullable `assignee` (membership ID, name,
+  role) and `event` (ID, name, archivedAt) summaries. No user email is exposed.
+
+
+---
+
+# 35. Create Task
+
+## POST `/api/tasks`
+
+### Request
+
+```json
+{
+  "title": "Finalize photographer",
+  "description": "Confirm final package",
+  "assignedMembershipId": "...",
+  "eventId": "...",
+  "dueDate": "2026-09-15T00:00:00.000Z",
+  "priority": "HIGH",
+  "status": "TODO"
+}
+```
+
+Backend validates:
+
+```text
+assignedMembership belongs to current Wedding
+event belongs to current Wedding
+```
+
+Title is required (trimmed, maximum 200 characters). Description is optional
+(maximum 2000); priority defaults to `MEDIUM`, status to `TODO`. Optional member,
+event, and due date can be omitted or set to null. New associations require a
+current member and an active event in the wedding. Existing archived-event or
+removed-member references remain visible and can be retained or cleared on edit.
+The UI labels a missing assignee as “Former member”.
+
+Due dates use ISO instants in the API and MongoDB. The date-only UI converts
+midnight in the wedding timezone to UTC; overdue means an incomplete task whose
+wedding-local due date is before today. Unchanged timestamps retain precision.
+Creating an already completed task sets `completedAt` on the server.
+
+
+---
+
+# 36. Get Task
+
+## GET `/api/tasks/:taskId`
+
+Authentication required.
+
+---
+
+# 37. Update Task
+
+## PATCH `/api/tasks/:taskId`
+
+Example:
+
+```json
+{
+  "status": "COMPLETED"
+}
+```
+
+If status becomes `COMPLETED`:
+
+```text
+completedAt = now
+```
+
+If moved away from `COMPLETED`:
+
+```text
+completedAt = null
+```
+
+Metadata edits to an already completed task preserve its completion timestamp.
+The body must contain at least one supported field; wedding ownership and
+`completedAt` cannot be supplied by callers. An atomic version check returns
+`CONFLICT` if another write occurs between the service read and update.
+
+
+---
+
+# 38. Delete Task
+
+## DELETE `/api/tasks/:taskId`
+
+Authentication required.
+
+Hard deletion.
+
+---
+
+# 39. Guests
+
+## GET `/api/guests`
+
+Authentication required.
+
+Paginated.
+
+### Query Parameters
+
+```text
+page
+limit
+
+search
+rsvpStatus
+eventId
+invitationSent
+```
+
+Example:
+
+```text
+/api/guests?search=sharma&rsvpStatus=PENDING&page=1&limit=50
+```
+
+### Search
+
+Initial search can match:
+
+```text
+name
+email
+phone
+```
+
+Do not introduce Elasticsearch.
+
+---
+
+### Implemented guest CRUD behaviour (2026-09-16)
+
+- Admins and Managers have equal guest-management permissions. Wedding scope
+  comes from authenticated membership; missing/cross-wedding resources return
+  `NOT_FOUND`. IDs, bodies, and query parameters use strict validation.
+- Lists return `{ data, pagination: { page, limit, total, totalPages } }`.
+  Page defaults to 1 (maximum 100000), limit to 20 (maximum 100). Order by name,
+  then ID for stable pagination. Search is a literal, case-insensitive match on
+  name/email/phone, up to 120 characters; regex metacharacters are escaped.
+- RSVP/event filters and `invitationSent=true|false` combine with AND. The current
+  UI offers search, event, and read-only RSVP filters; no delivery actions.
+- Required name: trimmed, 1–120 characters. Optional email: valid address or empty,
+  maximum 254 characters. Optional phone: up to 40 characters using digits and
+  common phone punctuation. Optional notes: up to 2000 characters.
+- `maxGuests` defaults to 1 and must be an integer from 1 to 10000, including the
+  named guest. `invitedEventIds` defaults to an empty array, with at most 100 unique
+  valid event IDs. Requests also retain the shared 8 KiB JSON body limit.
+- New event associations require active events in the same wedding. Previously
+  associated archived/unavailable events can be retained or removed during editing.
+  Guests may be created with an empty selection, including when no active events exist.
+- Email is normalized for searching, with no uniqueness constraint: shared family
+  addresses are permitted. Optional contact/notes fields can be cleared using an
+  empty string; event selections can be cleared with `[]`.
+- Guest responses include the public guest fields and `invitedEvents` summaries
+  (ID, name, start, archive date). Invitation secrets and normalized-email internals
+  are excluded. A new guest has `PENDING` RSVP and null attendance/delivery dates.
+- Updates are partial, reject server-owned RSVP/token/delivery/ownership fields,
+  preserve existing RSVP and stable tokens, and reject capacity below recorded
+  attendance. Version and atomic capacity guards reject concurrent conflicts.
+- Deletion is permanent. Guest EmailJobs do not exist in this increment; their
+  cancellation must accompany the later delivery feature, as required below.
+- Dashboard totals count guest records as groups and sum maximum party sizes as
+  capacity. Neither number represents invitations sent or confirmed attendance.
+
+---
+
+# 40. Create Guest
+
+## POST `/api/guests`
+
+### Request
+
+```json
+{
+  "name": "Rajesh Sharma",
+  "email": "rajesh@example.com",
+  "phone": "+919876543210",
+  "maxGuests": 4,
+  "invitedEventIds": [
+    "event1",
+    "event2"
+  ],
+  "notes": "Family friend"
+}
+```
+
+### Behaviour
+
+Backend:
+
+```text
+validates event IDs
+↓
+generates stable invitation token
+↓
+stores token with default selection disabled
+↓
+creates Guest
+```
+
+### Response
+
+Should not normally return raw invitation token except when specifically needed for a sharing action.
+
+---
+
+# 41. Get Guest
+
+## GET `/api/guests/:guestId`
+
+Authentication required.
+
+### Response
+
+May include invitation-related information such as:
+
+```json
+{
+  "data": {
+    "id": "...",
+    "name": "Rajesh Sharma",
+    "email": "rajesh@example.com",
+    "phone": "...",
+    "maxGuests": 4,
+    "invitedEvents": [],
+    "rsvpStatus": "ATTENDING",
+    "attendingCount": 3,
+    "invitationSentAt": "...",
+    "lastReminderSentAt": "..."
+  }
+}
+```
+
+---
+
+# 42. Update Guest
+
+## PATCH `/api/guests/:guestId`
+
+Allows updates to:
+
+```text
+name
+email
+phone
+maxGuests
+invitedEventIds
+notes
+```
+
+If `maxGuests` is reduced below an existing `attendingCount`, reject the request or require explicit correction.
+
+Do not silently create inconsistent RSVP state.
+
+---
+
+# 43. Delete Guest
+
+## DELETE `/api/guests/:guestId`
+
+Authentication required.
+
+Hard deletes Guest.
+
+Also cancel pending EmailJobs related to that Guest.
+
+Invitation link immediately becomes invalid.
+
+---
+
+# 44. Guest Invitation Sharing URL
+
+### Accepted V1 stable-sharing decision
+
+Generate a cryptographically random, high-entropy `invitationToken` when creating
+the Guest and store it in that document. This lets organisers repeatedly retrieve
+the same invitation URL in the sharing increment. Use 32 random bytes encoded
+as base64url and a unique index. Exclude the secret from default model reads,
+ordinary CRUD projections, logs, and errors.
+
+This is the deliberate exception to token hashing for shareable guest links.
+It supersedes the earlier hash-only guest recommendation. Member invitation
+tokens retain their HMAC-SHA-256 hashing rules. Better Auth owns session and reset credentials.
+Gallery tokens follow the separate stable-sharing decision in their own feature.
+
+The initial Guest Management increment creates the secret but exposes no sharing
+endpoint, public invitation page, email delivery, or RSVP submission. Guest CRUD
+never returns the raw token. Later sharing retrieves the existing secret rather
+than rotating it on each request. Deleting its owner invalidates any future link.
+
+As of 2026-09-16, link retrieval, public invitation viewing, RSVP submission, and
+RSVP summaries (§45, §50–52) are implemented. Guest email delivery, bulk actions
+and reminders (§46–49) remain deferred. Copy/open actions do not mark emails sent.
+
+---
+
+# 45. Get Guest Invitation Link
+
+## GET `/api/guests/:guestId/invitation-link`
+
+Authentication required. Admin or Manager membership is required; the guest lookup
+uses the membership’s wedding ID. Cross-wedding or missing guests return 404.
+The stable URL uses the configured `NEXT_PUBLIC_APP_URL` origin, never the request
+Host header. Responses are private and not cached. UI supports copy (with a manual
+fallback) and open-in-new-tab; sharing via other apps is manual.
+
+### Response
+
+```json
+{
+  "data": {
+    "url": "https://easymarriage.example/invite/abc123..."
+  }
+}
+```
+
+Used for:
+
+- Copy Link
+- WhatsApp Share
+
+---
+
+# 46. Send One Guest Invitation
+
+## POST `/api/guests/:guestId/send-invitation`
+
+Authentication required.
+
+Guest must have email.
+
+### Behaviour
+
+```text
+Load Guest
+↓
+Build Stable Invitation URL
+↓
+Send through Resend immediately
+↓
+Update invitationSentAt
+```
+
+### Response
+
+```json
+{
+  "success": true
+}
+```
+
+---
+
+# 47. Send Bulk Guest Invitations
+
+## POST `/api/guests/actions/send-invitations`
+
+Authentication required.
+
+### Request
+
+Option A:
+
+```json
+{
+  "guestIds": [
+    "...",
+    "..."
+  ]
+}
+```
+
+Option B:
+
+```json
+{
+  "filter": {
+    "invitationSent": false
+  }
+}
+```
+
+For MVP I recommend supporting **explicit guest IDs plus a simple preset action** rather than building arbitrary query serialization.
+
+Example:
+
+```json
+{
+  "scope": "ALL_UNSENT"
+}
+```
+
+Possible scopes:
+
+```text
+ALL_UNSENT
+ALL_PENDING_RSVP
+SELECTED
+```
+
+If:
+
+```text
+SELECTED
+```
+
+then:
+
+```json
+{
+  "scope": "SELECTED",
+  "guestIds": ["...", "..."]
+}
+```
+
+### Behaviour
+
+Create EmailJobs.
+
+### Response
+
+```json
+{
+  "data": {
+    "batchId": "batch-id",
+    "jobsCreated": 437
+  }
+}
+```
+
+---
+
+# 48. Send RSVP Reminder to One Guest
+
+## POST `/api/guests/:guestId/send-reminder`
+
+Authentication required.
+
+Guest must:
+
+```text
+have email
+AND
+rsvpStatus = PENDING
+```
+
+Send immediately through Resend.
+
+Update:
+
+```text
+lastReminderSentAt
+reminderCount
+```
+
+---
+
+# 49. Bulk RSVP Reminders
+
+## POST `/api/guests/actions/send-reminders`
+
+Authentication required.
+
+Typical request:
+
+```json
+{
+  "scope": "ALL_PENDING_RSVP"
+}
+```
+
+Creates asynchronous EmailJobs.
+
+---
+
+# 50. Public Guest Invitation
+
+## GET `/api/public/invitations/:token`
+
+No login.
+
+### Behaviour
+
+```text
+Validate token
+↓
+Resolve Guest
+↓
+Resolve Wedding
+↓
+Load only active invited Events from the same Wedding
+↓
+Return invitation data
+```
+
+### Response
+
+```json
+{
+  "data": {
+    "guest": {
+      "name": "Rajesh Sharma",
+      "maxGuests": 4,
+      "rsvpStatus": "PENDING",
+      "attendingCount": null
+    },
+    "wedding": {
+      "brideName": "Princi",
+      "groomName": "Akshay",
+      "weddingDate": "2027-02-14",
+      "timeZone": "Asia/Kolkata",
+      "title": "Our celebration",
+      "location": "Jaipur, Rajasthan, India"
+    },
+    "events": [
+      {
+        "name": "Wedding",
+        "startsAt": "...",
+        "endsAt": null,
+        "venueName": "...",
+        "address": "...",
+        "dressCode": "...",
+        "description": "..."
+      }
+    ]
+  }
+}
+```
+
+Do not expose:
+
+```text
+other guests
+expenses
+vendors
+members
+internal notes
+```
+
+---
+
+### Implemented public boundary (2026-09-16)
+
+`/invite/:token` is a standalone page with no login requirement. Both it and this
+API use generic unavailable states for malformed, missing, or deleted invitations;
+a deleted wedding also makes the link unavailable. The API returns 404.
+Only the explicit fields above are exposed: no database IDs, contact details,
+internal notes, other guests, members, or unrelated sharing tokens. Events are
+filtered by owner wedding, invitation event IDs, and `archivedAt: null`.
+The approved floral artwork is a local decorative asset; cover uploads are deferred.
+Responses are no-store; public routes have no-referrer and noindex headers/metadata.
+Token-bearing routes are excluded from Next application incoming request logging.
+The UI retains unsaved RSVP choices after retryable failures and refreshes on focus
+or cross-tab signals. No response deadline or invitation expiry is introduced.
+
+---
+
+# 51. Submit RSVP
+
+## POST `/api/public/invitations/:token/rsvp`
+
+No authentication.
+
+Rate limited: a shared ceiling of 300 submissions/minute and 20 submissions per
+invitation per 15-minute fixed window. Counters reuse the existing MongoDB rate
+limit mechanism with HMAC-derived keys; raw invitation secrets are not stored in
+counter IDs. Malformed input and disallowed origins are rejected before counters.
+The invitation service resolves an existing guest and active wedding and validates
+capacity before quota consumption. The per-invitation counter is consumed first;
+only attempts admitted by it consume the shared counter. Nonexistent/deleted links
+and per-invitation rejections therefore cannot exhaust the shared quota. Identical
+repeat responses remain rate limited even though they do not rewrite the RSVP.
+Requests use the configured application origin and strict JSON/query validation.
+
+### Request — Attending
+
+```json
+{
+  "status": "ATTENDING",
+  "attendingCount": 3
+}
+```
+
+### Request — Not Attending
+
+```json
+{
+  "status": "NOT_ATTENDING",
+  "attendingCount": 0
+}
+```
+
+### Validation
+
+```text
+ATTENDING:
+1 <= attendingCount <= maxGuests
+
+NOT_ATTENDING:
+attendingCount = 0
+```
+
+### Response
+
+```json
+{
+  "data": {
+    "status": "ATTENDING",
+    "attendingCount": 3,
+    "updatedAt": "..."
+  }
+}
+```
+
+The same endpoint may be used later to modify RSVP. One response applies to the
+whole guest group. Repeating the current status/count is idempotent. Updates check
+the guest version and current capacity atomically, increment `__v`, and save
+`rsvpUpdatedAt`. A concurrent edit returns 409; reduced capacity returns a friendly
+`PARTY_SIZE_CHANGED` validation error. The UI refreshes the invitation while
+retaining the draft so the guest can review and retry.
+
+---
+
+# 52. RSVP Summary
+
+## GET `/api/guests/rsvp-summary`
+
+Authentication required.
+
+### Response
+
+```json
+{
+  "data": {
+    "totalGuests": 186,
+    "pendingInvitations": 54,
+    "attendingInvitations": 120,
+    "notAttendingInvitations": 12,
+    "totalPeopleAttending": 287
+  }
+}
+```
+
+This separates:
+
+```text
+Number of invitations
+```
+
+from:
+
+```text
+Number of actual attendees
+```
+
+which is important because each Guest may bring multiple people.
+
+---
+
+# 53. Expenses
+
+## GET `/api/expenses`
+
+Authentication required.
+
+Paginated.
+
+### Query Parameters
+
+```text
+page
+limit
+
+category
+eventId
+vendorId
+from
+to
+```
+
+Default ordering:
+
+```text
+expenseDate DESC
+```
+
+---
+
+# 54. Create Expense
+
+## POST `/api/expenses`
+
+### Request
+
+```json
+{
+  "title": "Photographer advance",
+  "amountPaise": 5000000,
+  "currency": "INR",
+  "expenseDate": "2026-09-01",
+  "category": "PHOTOGRAPHY",
+  "eventId": "...",
+  "vendorId": "...",
+  "notes": "Advance payment"
+}
+```
+
+Backend automatically sets:
+
+```text
+createdByMembershipId
+```
+
+from current Membership.
+
+---
+
+# 55. Expense Summary
+
+## GET `/api/expenses/summary`
+
+Authentication required.
+
+### Response
+
+```json
+{
+  "data": {
+    "totalExpensePaise": 174250000,
+    "currency": "INR",
+    "byCategory": [
+      {
+        "category": "VENUE",
+        "amountPaise": 60000000
+      },
+      {
+        "category": "CATERING",
+        "amountPaise": 42000000
+      }
+    ]
+  }
+}
+```
+
+---
+
+# 56. Get Expense
+
+## GET `/api/expenses/:expenseId`
+
+Authentication required.
+
+---
+
+# 57. Update Expense
+
+## PATCH `/api/expenses/:expenseId`
+
+Authentication required.
+
+Cross-Wedding Event/Vendor references must be validated.
+
+---
+
+# 58. Delete Expense
+
+## DELETE `/api/expenses/:expenseId`
+
+Authentication required.
+
+Hard deletion.
+
+---
+
+# 59. My Vendors
+
+## GET `/api/vendors`
+
+Authentication required.
+
+### Query Parameters
+
+```text
+page
+limit
+category
+search
+includeArchived
+```
+
+---
+
+# 60. Create Vendor
+
+## POST `/api/vendors`
+
+### Request
+
+```json
+{
+  "name": "Pixel Photography",
+  "category": "PHOTOGRAPHER",
+  "contactPerson": "Rohit",
+  "phone": "+91...",
+  "email": "...",
+  "address": "...",
+  "website": "...",
+  "totalAgreedCostPaise": 20000000,
+  "eventIds": ["..."],
+  "notes": "Drone included"
+}
+```
+
+Set:
+
+```text
+source = MANUAL
+```
+
+---
+
+# 61. Add Discovered Vendor
+
+## POST `/api/vendors/from-place`
+
+Authentication required.
+
+### Request
+
+```json
+{
+  "googlePlaceId": "..."
+}
+```
+
+Backend should fetch trusted Place information itself rather than blindly trusting client-provided vendor metadata.
+
+### Behaviour
+
+```text
+Google Place ID
+↓
+Google Places Details
+↓
+Map supported fields
+↓
+Create Vendor
+```
+
+Set:
+
+```text
+source = GOOGLE_PLACES
+```
+
+---
+
+# 62. Get Vendor
+
+## GET `/api/vendors/:vendorId`
+
+---
+
+# 63. Update Vendor
+
+## PATCH `/api/vendors/:vendorId`
+
+---
+
+# 64. Archive Vendor
+
+## DELETE `/api/vendors/:vendorId`
+
+Sets:
+
+```text
+archivedAt
+```
+
+rather than hard deleting.
+
+---
+
+# 65. Vendor Discovery
+
+## GET `/api/vendor-discovery/search`
+
+Authentication required.
+
+### Query Parameters
+
+```text
+category
+query
+latitude
+longitude
+```
+
+The backend may default coordinates from Wedding if not provided.
+
+Example:
+
+```text
+/api/vendor-discovery/search?category=PHOTOGRAPHER
+```
+
+Backend:
+
+```text
+Current Wedding Location
+↓
+Google Places
+↓
+Results
+```
+
+Or custom:
+
+```text
+latitude=28.6139
+longitude=77.2090
+```
+
+---
+
+# 66. Vendor Discovery Response
+
+```json
+{
+  "data": [
+    {
+      "googlePlaceId": "...",
+      "name": "ABC Photography",
+      "rating": 4.7,
+      "ratingCount": 120,
+      "address": "...",
+      "latitude": 30.31,
+      "longitude": 78.03
+    }
+  ]
+}
+```
+
+Return only fields actually needed by our UI.
+
+---
+
+# 67. Wedding Website Settings
+
+## GET `/api/wedding/website`
+
+Authentication required.
+
+### Response
+
+```json
+{
+  "data": {
+    "slug": "princi-akshay-14022027",
+    "theme": "CLASSIC",
+    "isPublished": false,
+    "welcomeMessage": "..."
+  }
+}
+```
+
+---
+
+# 68. Update Wedding Website
+
+## PATCH `/api/wedding/website`
+
+### Request
+
+```json
+{
+  "theme": "MINIMAL",
+  "welcomeMessage": "We would love to celebrate with you.",
+  "isPublished": true
+}
+```
+
+Do not permit arbitrary slug editing in V1.
+
+Stable slug remains system-managed.
+
+---
+
+# 69. Public Wedding Website
+
+## GET `/api/public/weddings/:slug`
+
+No authentication.
+
+Returns only public website information.
+
+### Response
+
+```json
+{
+  "data": {
+    "brideName": "Princi",
+    "groomName": "Akshay",
+    "title": "Akshay & Princi",
+    "description": "...",
+    "weddingDate": "2027-02-14",
+    "coverImageUrl": "...",
+    "theme": "CLASSIC",
+    "events": [],
+    "gallery": {
+      "enabled": true
+    },
+    "livestream": {
+      "enabled": false,
+      "youtubeUrl": null
+    }
+  }
+}
+```
+
+If `isPublished = false`:
+
+```text
+404
+```
+
+is preferable to revealing unpublished wedding existence.
+
+---
+
+# 70. Livestream Settings
+
+## GET `/api/wedding/livestream`
+
+Authentication required.
+
+---
+
+# 71. Update Livestream
+
+## PATCH `/api/wedding/livestream`
+
+### Request
+
+```json
+{
+  "youtubeUrl": "https://youtube.com/...",
+  "isEnabled": true
+}
+```
+
+Backend should validate supported YouTube URL formats.
+
+---
+
+# 72. Remove Livestream
+
+Could use:
+
+```text
+PATCH /api/wedding/livestream
+```
+
+with:
+
+```json
+{
+  "youtubeUrl": null,
+  "isEnabled": false
+}
+```
+
+No separate DELETE endpoint is necessary.
+
+---
+
+# 73. Gallery Settings
+
+## GET `/api/gallery/settings`
+
+Authentication required.
+
+### Response
+
+```json
+{
+  "data": {
+    "isEnabled": true,
+    "guestUploadsEnabled": true,
+    "galleryUrl": "https://easymarriage.example/gallery/...",
+    "qrUrl": "https://easymarriage.example/gallery/..."
+  }
+}
+```
+
+The frontend can generate/display QR using `galleryUrl`.
+
+---
+
+# 74. Update Gallery Settings
+
+## PATCH `/api/gallery/settings`
+
+### Request
+
+```json
+{
+  "isEnabled": true,
+  "guestUploadsEnabled": true
+}
+```
+
+---
+
+# 75. Photo List for Wedding Members
+
+## GET `/api/photos`
+
+Authentication required.
+
+Use cursor pagination.
+
+### Query Parameters
+
+```text
+eventId
+cursor
+limit
+```
+
+Example:
+
+```text
+/api/photos?eventId=abc&limit=50
+```
+
+### Response
+
+```json
+{
+  "data": [
+    {
+      "id": "...",
+      "eventId": "...",
+      "url": "...",
+      "originalFilename": "...",
+      "uploaderType": "GUEST",
+      "createdAt": "..."
+    }
+  ],
+  "pagination": {
+    "nextCursor": "..."
+  }
+}
+```
+
+URLs may be:
+
+- signed read URLs
+- controlled CDN URLs
+
+depending on final R2 delivery configuration.
+
+---
+
+# 76. Authenticated Photo Upload Request
+
+## POST `/api/photos/upload-url`
+
+Authentication required.
+
+### Request
+
+```json
+{
+  "filename": "IMG_1001.jpg",
+  "mimeType": "image/jpeg",
+  "sizeBytes": 5283912,
+  "eventId": "..."
+}
+```
+
+### Backend Validates
+
+```text
+Allowed MIME
+Maximum size
+Event belongs to Wedding
+```
+
+Then generates:
+
+```text
+R2 objectKey
+Signed upload URL
+```
+
+### Response
+
+```json
+{
+  "data": {
+    "uploadUrl": "...",
+    "objectKey": "weddings/.../gallery/...",
+    "expiresAt": "..."
+  }
+}
+```
+
+---
+
+# 77. Confirm Authenticated Photo Upload
+
+## POST `/api/photos`
+
+Authentication required.
+
+Called after successful direct R2 upload.
+
+### Request
+
+```json
+{
+  "objectKey": "weddings/.../gallery/...",
+  "filename": "IMG_1001.jpg",
+  "mimeType": "image/jpeg",
+  "sizeBytes": 5283912,
+  "eventId": "..."
+}
+```
+
+Backend verifies object key belongs to the current Wedding upload namespace.
+
+Then creates Photo metadata.
+
+---
+
+# 78. Delete Photo
+
+## DELETE `/api/photos/:photoId`
+
+Authentication required.
+
+### Behaviour
+
+```text
+Verify Wedding ownership
+↓
+Delete R2 object
+↓
+Delete Photo metadata
+```
+
+---
+
+# 79. Public Gallery
+
+## GET `/api/public/galleries/:token/photos`
+
+No login.
+
+Token-protected.
+
+Rate limiting may be applied.
+
+Uses cursor pagination.
+
+### Query Parameters
+
+```text
+eventId
+cursor
+limit
+```
+
+Returns gallery-safe Photo objects.
+
+---
+
+# 80. Public Gallery Information
+
+## GET `/api/public/galleries/:token`
+
+Returns:
+
+```json
+{
+  "data": {
+    "wedding": {
+      "brideName": "Princi",
+      "groomName": "Akshay",
+      "weddingDate": "2027-02-14"
+    },
+    "guestUploadsEnabled": true,
+    "events": [
+      {
+        "id": "...",
+        "name": "Mehendi"
+      }
+    ]
+  }
+}
+```
+
+---
+
+# 81. Guest Photo Upload URL
+
+## POST `/api/public/galleries/:token/upload-url`
+
+No login.
+
+Rate limited.
+
+### Request
+
+```json
+{
+  "filename": "photo.jpg",
+  "mimeType": "image/jpeg",
+  "sizeBytes": 4200000,
+  "eventId": "..."
+}
+```
+
+Backend:
+
+```text
+Validate gallery token
+↓
+Ensure gallery enabled
+↓
+Ensure guest uploads enabled
+↓
+Validate event belongs to Wedding
+↓
+Validate file metadata
+↓
+Generate short-lived signed R2 URL
+```
+
+---
+
+# 82. Confirm Guest Upload
+
+## POST `/api/public/galleries/:token/photos`
+
+No login.
+
+### Request
+
+```json
+{
+  "objectKey": "...",
+  "filename": "photo.jpg",
+  "mimeType": "image/jpeg",
+  "sizeBytes": 4200000,
+  "eventId": "..."
+}
+```
+
+Creates:
+
+```text
+uploaderType = GUEST
+```
+
+No moderation stage.
+
+---
+
+# 83. Cover Image Uploads
+
+Wedding and Event cover images should use the same direct-upload architecture.
+
+Potential endpoints:
+
+```text
+POST /api/wedding/cover/upload-url
+
+POST /api/events/:eventId/cover/upload-url
+```
+
+After upload, a PATCH operation can save the resulting `objectKey`.
+
+Example:
+
+```json
+{
+  "coverImageObjectKey": "..."
+}
+```
+
+We do not need an independent Media Service API for V1.
+
+---
+
+# 84. QR Code
+
+No database QR entity is required.
+
+## GET `/api/gallery/qr`
+
+Authentication required.
+
+Two acceptable approaches:
+
+### Option A
+
+Return gallery URL and let frontend generate the QR.
+
+Preferred.
+
+```json
+{
+  "data": {
+    "galleryUrl": "https://easymarriage.example/gallery/..."
+  }
+}
+```
+
+### Option B
+
+Return generated SVG/PNG.
+
+For V1 I prefer **Option A**.
+
+It keeps backend simpler.
+
+---
+
+# 85. Bulk Email Batch Status
+
+Because background emails run asynchronously, frontend needs a way to show status.
+
+## GET `/api/email-batches/:batchId`
+
+Authentication required.
+
+Batch must belong to current Wedding.
+
+### Response
+
+```json
+{
+  "data": {
+    "batchId": "...",
+    "total": 437,
+    "pending": 200,
+    "processing": 30,
+    "sent": 200,
+    "failed": 7,
+    "cancelled": 0,
+    "completed": false
+  }
+}
+```
+
+No separate `email_batches` collection is required.
+
+Aggregation can use `EmailJob.batchId`.
+
+---
+
+# 86. Retry Failed Email Batch Jobs
+
+Optional but useful:
+
+## POST `/api/email-batches/:batchId/retry-failed`
+
+Authentication required.
+
+Creates retry eligibility for jobs in:
+
+```text
+FAILED
+```
+
+subject to retry policy.
+
+This may be deferred if the initial UI does not expose retry controls.
+
+---
+
+# 87. Internal Email Worker
+
+## POST `/api/internal/jobs/email`
+
+Not accessible to normal users.
+
+Called by Vercel Cron.
+
+Authentication uses internal Cron secret.
+
+### Flow
+
+```text
+Validate Internal Secret
+↓
+Recover stale PROCESSING jobs
+↓
+Claim pending jobs atomically
+↓
+Process small batch
+↓
+Send via Resend
+↓
+Mark SENT / Retry / FAILED
+```
+
+### Response
+
+```json
+{
+  "data": {
+    "claimed": 50,
+    "sent": 47,
+    "failed": 3
+  }
+}
+```
+
+Do not expose this route publicly without authentication.
+
+---
+
+# 88. API Pagination
+
+Two pagination strategies will be used.
+
+---
+
+# 89. Page-Based Pagination
+
+Use for manageable admin datasets such as:
+
+```text
+Guests
+Tasks
+Expenses
+Vendors
+```
+
+Parameters:
+
+```text
+page=1
+limit=50
+```
+
+Limits should have an upper bound.
+
+Example:
+
+```text
+maximum limit = 100
+```
+
+---
+
+# 90. Cursor Pagination
+
+Use for Photo Gallery because the number of photos can grow significantly and infinite scrolling is likely.
+
+Example:
+
+```text
+GET /api/photos?cursor=abc&limit=50
+```
+
+Response:
+
+```json
+{
+  "data": [],
+  "pagination": {
+    "nextCursor": "xyz"
+  }
+}
+```
+
+Cursor should represent ordering around:
+
+```text
+createdAt
+_id
+```
+
+and remain opaque to clients.
+
+---
+
+# 91. Filtering Conventions
+
+Use query parameters for collection filtering.
+
+Examples:
+
+```text
+/api/tasks?status=TODO
+
+/api/tasks?eventId=123
+
+/api/guests?rsvpStatus=ATTENDING
+
+/api/expenses?category=CATERING
+
+/api/vendors?category=PHOTOGRAPHER
+```
+
+Do not create endpoints like:
+
+```text
+/api/tasks/completed
+/api/tasks/pending
+/api/tasks/high-priority
+```
+
+when filters solve the same problem cleanly.
+
+---
+
+# 92. Sorting
+
+Initial APIs should expose sorting only when needed by actual UI.
+
+We do not need a completely generic:
+
+```text
+sortBy
+sortDirection
+```
+
+system everywhere.
+
+Default sorting should be domain-specific.
+
+Examples:
+
+```text
+Events
+startsAt ASC
+
+Tasks
+dueDate ASC
+
+Guests
+createdAt DESC or name ASC
+
+Expenses
+expenseDate DESC
+
+Photos
+createdAt DESC
+```
+
+---
+
+# 93. Search
+
+Basic search is sufficient for V1.
+
+Examples:
+
+### Guests
+
+```text
+name
+email
+phone
+```
+
+### Vendors
+
+```text
+name
+contact person
+```
+
+No separate search infrastructure is required.
+
+---
+
+# 94. Request Validation
+
+Every external body/query parameter should pass through Zod.
+
+Example:
+
+```text
+POST /api/guests
+```
+
+should validate:
+
+```text
+name required
+
+valid optional email
+
+maxGuests >= 1
+
+eventIds valid ObjectId strings
+
+phone string length constraints
+```
+
+Validation errors should return structured field details.
+
+---
+
+# 95. ObjectId Validation
+
+Never pass malformed Mongo IDs directly to Mongoose queries.
+
+Validate route parameters such as:
+
+```text
+eventId
+guestId
+vendorId
+expenseId
+membershipId
+```
+
+before querying.
+
+Malformed IDs should generally return:
+
+```text
+400 VALIDATION_ERROR
+```
+
+rather than becoming a database error.
+
+---
+
+# 96. Resource Isolation
+
+For every Wedding-owned authenticated resource:
+
+```text
+GET /api/vendors/:vendorId
+```
+
+database lookup must include:
+
+```text
+vendorId
++
+currentWeddingId
+```
+
+If the vendor belongs to another Wedding, return:
+
+```text
+404 NOT_FOUND
+```
+
+rather than:
+
+```text
+403
+```
+
+This avoids leaking resource existence across tenants.
+
+---
+
+# 97. Admin Authorization
+
+Only these operations require ADMIN:
+
+```text
+Invite Wedding Member
+
+Revoke Member Invite
+
+Change Member Role
+
+Remove Member
+```
+
+Everything else can be managed by ADMIN and MANAGER.
+
+This should be represented by reusable authorization middleware/helper logic.
+
+---
+
+# 98. Public API Data Minimization
+
+Public APIs should return only what the page requires.
+
+For example:
+
+```text
+/api/public/invitations/:token
+```
+
+should not expose:
+
+```text
+Wedding Members
+Guest email unless necessary
+Guest notes
+Expense data
+Vendor contracts
+Internal IDs unnecessarily
+```
+
+---
+
+# 99. Rate Limiting Targets
+
+At minimum rate limit:
+
+```text
+POST /api/auth/sign-in/email
+
+POST /api/auth/sign-up/email
+
+POST /api/auth/request-password-reset
+
+POST /api/auth/reset-password
+
+GET /api/public/invitations/:token
+
+POST /api/public/invitations/:token/rsvp
+
+POST /api/public/galleries/:token/upload-url
+
+POST /api/public/galleries/:token/photos
+```
+
+Photo upload flows should additionally enforce upload-count and size limits.
+
+---
+
+# 100. CSRF Considerations
+
+Because authenticated APIs use cookies, state-changing authenticated operations require CSRF consideration.
+
+At minimum:
+
+- Use SameSite cookies appropriately
+- Validate request Origin/Host for mutation requests
+- Do not allow wildcard CORS
+- Keep APIs same-origin with the Next.js application
+
+A separate CSRF token mechanism may be added if needed after implementation review.
+
+---
+
+# 101. CORS
+
+For V1:
+
+> Keep the API same-origin.
+
+Do not enable unrestricted cross-origin API access.
+
+This removes unnecessary attack surface.
+
+Future mobile/native applications can introduce explicit CORS/API-authentication changes later.
+
+---
+
+# 102. Idempotency
+
+Not every endpoint needs idempotency keys.
+
+Important areas:
+
+### Bulk Email
+
+Use EmailJob-level idempotency.
+
+### RSVP
+
+Calling RSVP twice with the same state should simply result in the same final state.
+
+### Photo Metadata
+
+The same R2 object should not create duplicate Photo records.
+
+`objectKey UNIQUE` provides protection.
+
+### Wedding Creation
+
+A user already having a Wedding receives a conflict rather than creating another.
+
+---
+
+# 103. External Provider Errors
+
+Do not leak provider-specific errors directly.
+
+Example Google response:
+
+```text
+REQUEST_DENIED
+```
+
+should be transformed into:
+
+```json
+{
+  "error": {
+    "code": "EXTERNAL_SERVICE_ERROR",
+    "message": "Vendor discovery is temporarily unavailable."
+  }
+}
+```
+
+Detailed provider errors can be logged internally.
+
+---
+
+# 104. API Logging
+
+Important API logs may include:
+
+```text
+requestId
+method
+route
+status
+userId
+weddingId
+duration
+errorCode
+```
+
+Never log:
+
+```text
+password
+session token
+reset token
+member invitation token
+guest invitation token
+gallery token
+R2 signed URL
+```
+
+---
+
+# 105. Suggested Route Tree
+
+Conceptually:
+
+```text
+/api
+
+├── auth
+│   └── [...all] (Better Auth)
+├── me
+│
+├── dashboard
+│
+├── wedding
+│   ├── route
+│   ├── website
+│   ├── livestream
+│   └── cover
+│
+├── members
+│   ├── route
+│   ├── [membershipId]
+│   └── invitations
+│
+├── member-invitations
+│   └── [token]
+│       └── accept
+│
+├── events
+│   ├── route
+│   └── [eventId]
+│
+├── tasks
+│   ├── route
+│   └── [taskId]
+│
+├── guests
+│   ├── route
+│   ├── rsvp-summary
+│   ├── actions
+│   │   ├── send-invitations
+│   │   └── send-reminders
+│   └── [guestId]
+│       ├── route
+│       ├── invitation-link
+│       ├── send-invitation
+│       └── send-reminder
+│
+├── expenses
+│   ├── route
+│   ├── summary
+│   └── [expenseId]
+│
+├── vendors
+│   ├── route
+│   ├── from-place
+│   └── [vendorId]
+│
+├── vendor-discovery
+│   └── search
+│
+├── gallery
+│   ├── settings
+│   └── qr
+│
+├── photos
+│   ├── route
+│   ├── upload-url
+│   └── [photoId]
+│
+├── email-batches
+│   └── [batchId]
+│
+├── public
+│   ├── member-invitations
+│   │   └── [token]
+│   ├── invitations
+│   │   └── [token]
+│   │       └── rsvp
+│   ├── weddings
+│   │   └── [slug]
+│   └── galleries
+│       └── [token]
+│           ├── photos
+│           └── upload-url
+│
+└── internal
+    └── jobs
+        └── email
+```
+
+Exact Next.js folder layout will be defined during application/module design.
+
+---
+
+# 106. Endpoint Inventory
+
+## Authentication
+
+```text
+POST   /api/auth/sign-up/email
+POST   /api/auth/sign-in/email
+POST   /api/auth/sign-out
+GET    /api/auth/get-session
+GET    /api/auth/verify-email
+POST   /api/auth/send-verification-email
+GET    /api/me
+POST   /api/auth/request-password-reset
+POST   /api/auth/reset-password
+```
+
+## Wedding
+
+```text
+POST   /api/v1/weddings
+GET    /api/v1/weddings/current
+PATCH  /api/v1/weddings/current
+
+GET    /api/dashboard
+```
+
+## Members
+
+```text
+GET    /api/members
+
+PATCH  /api/members/:membershipId
+DELETE /api/members/:membershipId
+
+POST   /api/members/invitations
+GET    /api/members/invitations
+DELETE /api/members/invitations/:invitationId
+
+GET    /api/public/member-invitations/:token
+POST   /api/member-invitations/:token/accept
+```
+
+## Events
+
+```text
+GET    /api/events
+POST   /api/events
+
+GET    /api/events/:eventId
+PATCH  /api/events/:eventId
+DELETE /api/events/:eventId
+```
+
+## Tasks
+
+```text
+GET    /api/tasks
+POST   /api/tasks
+
+GET    /api/tasks/:taskId
+PATCH  /api/tasks/:taskId
+DELETE /api/tasks/:taskId
+```
+
+## Guests
+
+```text
+GET    /api/guests
+POST   /api/guests
+
+GET    /api/guests/:guestId
+PATCH  /api/guests/:guestId
+DELETE /api/guests/:guestId
+
+GET    /api/guests/rsvp-summary
+
+GET    /api/guests/:guestId/invitation-link
+
+POST   /api/guests/:guestId/send-invitation
+POST   /api/guests/:guestId/send-reminder
+
+POST   /api/guests/actions/send-invitations
+POST   /api/guests/actions/send-reminders
+```
+
+## Public Guest Invitation
+
+```text
+GET    /api/public/invitations/:token
+POST   /api/public/invitations/:token/rsvp
+```
+
+## Expenses
+
+```text
+GET    /api/expenses
+POST   /api/expenses
+
+GET    /api/expenses/summary
+
+GET    /api/expenses/:expenseId
+PATCH  /api/expenses/:expenseId
+DELETE /api/expenses/:expenseId
+```
+
+## Vendors
+
+```text
+GET    /api/vendors
+POST   /api/vendors
+
+POST   /api/vendors/from-place
+
+GET    /api/vendors/:vendorId
+PATCH  /api/vendors/:vendorId
+DELETE /api/vendors/:vendorId
+```
+
+## Vendor Discovery
+
+```text
+GET    /api/vendor-discovery/search
+```
+
+## Wedding Website
+
+```text
+GET    /api/wedding/website
+PATCH  /api/wedding/website
+
+GET    /api/public/weddings/:slug
+```
+
+## Livestream
+
+```text
+GET    /api/wedding/livestream
+PATCH  /api/wedding/livestream
+```
+
+## Gallery
+
+```text
+GET    /api/gallery/settings
+PATCH  /api/gallery/settings
+
+GET    /api/gallery/qr
+```
+
+## Photos
+
+```text
+GET    /api/photos
+POST   /api/photos
+
+POST   /api/photos/upload-url
+
+DELETE /api/photos/:photoId
+```
+
+## Public Gallery
+
+```text
+GET    /api/public/galleries/:token
+
+GET    /api/public/galleries/:token/photos
+
+POST   /api/public/galleries/:token/upload-url
+
+POST   /api/public/galleries/:token/photos
+```
+
+## Email Jobs
+
+```text
+GET    /api/email-batches/:batchId
+
+POST   /api/email-batches/:batchId/retry-failed
+```
+
+## Internal
+
+```text
+POST   /api/internal/jobs/email
+```
+
+---
+
+# 107. Authentication Matrix
+
+| API Area | Guest | Manager | Admin |
+|---|---:|---:|---:|
+| Auth | Selected endpoints | Yes | Yes |
+| Wedding Dashboard | No | Yes | Yes |
+| Wedding Details | No | Yes | Yes |
+| Events | No | Full | Full |
+| Tasks | No | Full | Full |
+| Guests | No | Full | Full |
+| Invitations | Token only | Full | Full |
+| Expenses | No | Full | Full |
+| Vendors | No | Full | Full |
+| Vendor Discovery | No | Yes | Yes |
+| Website Settings | No | Full | Full |
+| Gallery Settings | No | Full | Full |
+| Photos | Token gallery access | Full | Full |
+| Livestream | Public viewing when published | Full | Full |
+| Wedding Members | No | Read | Full management |
+
+---
+
+# 108. Important API Tradeoff: Stable Guest Tokens
+
+The earlier database design preferred hashing every secret token.
+
+Better Auth owns the representation and lifecycle of session and password reset credentials.
+
+However, guest invitation links and gallery links need to be:
+
+- Stable
+- Reusable
+- Repeatedly shareable by Wedding Members
+- Printable in the case of gallery QR
+
+If only a one-way hash is stored, the raw URL cannot later be reconstructed.
+
+Therefore the API/database implementation should make an explicit exception.
+
+Recommended practical V1 decision:
+
+```text
+Session and Password Reset Credentials
+→ managed by Better Auth
+
+Wedding Member Invitation Token
+→ hash only
+
+Guest Invitation Token
+→ high-entropy stable raw token
+
+Gallery Token
+→ high-entropy stable raw token
+```
+
+Guest/gallery tokens are effectively **unguessable public-share secrets**, similar to many "anyone with the link" products.
+
+They must:
+
+- Have high entropy
+- Never be sequential
+- Never appear in logs
+- Never be exposed in unrelated API responses
+- Be rotatable in the future if compromised
+
+This gives us a much cleaner user experience for Copy Link, WhatsApp and QR sharing.
+
+---
+
+# 109. What the API Will NOT Include in V1
+
+No APIs for:
+
+```text
+Multiple Weddings Per User
+
+Budget Planning
+
+Payment Installments
+
+Hotels
+
+Travel
+
+Transport
+
+Seating Plans
+
+SMS
+
+WhatsApp API Automation
+
+Realtime Notifications
+
+WebSockets
+
+Activity Logs
+
+Advanced Photo Moderation
+
+Vendor Marketplace Checkout
+
+Vendor Payments
+
+Custom Domains
+
+AI Assistant
+
+Product Analytics
+```
+
+---
+
+# 110. API Design Principles to Freeze
+
+## Decision 1
+
+**Use REST through Next.js Route Handlers.**
+
+---
+
+## Decision 2
+
+**Private APIs derive Wedding context from the authenticated session.**
+
+Client does not control tenant identity.
+
+---
+
+## Decision 3
+
+**ADMIN and MANAGER share almost all functionality.**
+
+Only Member-management mutations require ADMIN.
+
+---
+
+## Decision 4
+
+**Public Guest APIs use high-entropy token URLs instead of login.**
+
+---
+
+## Decision 5
+
+**Use page-based pagination for admin lists and cursor pagination for photos.**
+
+---
+
+## Decision 6
+
+**Use Zod at every external API boundary.**
+
+---
+
+## Decision 7
+
+**Use consistent application error objects.**
+
+---
+
+## Decision 8
+
+**Use action endpoints only where the operation is genuinely not simple CRUD.**
+
+Examples:
+
+```text
+send-invitation
+send-reminder
+accept
+rsvp
+```
+
+---
+
+## Decision 9
+
+**Bulk emails return immediately after creating EmailJobs.**
+
+Processing happens asynchronously.
+
+---
+
+## Decision 10
+
+**Photo binaries never flow through normal API endpoints.**
+
+API issues short-lived R2 upload URLs; browser uploads directly.
+
+---
+
+## Decision 11
+
+**External APIs are hidden behind our backend.**
+
+Frontend does not call Google Places directly.
+
+---
+
+## Decision 12
+
+**Cross-Wedding resource access should behave like NOT_FOUND.**
+
+Do not expose existence of another Wedding's resources.
+
+---
+
+# 111. Typical End-to-End API Flow
+
+A representative wedding journey:
+
+```text
+POST /api/auth/sign-up/email
+        ↓
+Verify Email and Sign In Through Better Auth
+        ↓
+POST /api/v1/weddings
+        ↓
+POST /api/events
+        ↓
+POST /api/members/invitations
+        ↓
+POST /api/tasks
+        ↓
+POST /api/guests
+        ↓
+POST /api/guests/actions/send-invitations
+        ↓
+Background Email Jobs
+        ↓
+GET /api/public/invitations/:token
+        ↓
+POST /api/public/invitations/:token/rsvp
+        ↓
+POST /api/expenses
+        ↓
+POST /api/vendors
+        ↓
+PATCH /api/wedding/website
+        ↓
+POST /api/public/galleries/:token/upload-url
+        ↓
+Direct Cloudflare R2 Upload
+        ↓
+POST /api/public/galleries/:token/photos
+```
+
+---
+
+# 112. Next Design Step
+
+With:
+
+```text
+PRD
+    ↓
+System Design
+    ↓
+Database Design
+    ↓
+API Design
+```
+
+now frozen, the next logical document should be:
+
+# Application / Codebase Architecture
+
+That document should define:
+
+- Next.js folder structure
+- Route groups
+- Domain module structure
+- API route-handler structure
+- Services
+- Repositories
+- Mongoose models
+- Zod schemas
+- Authentication utilities
+- Authorization helpers
+- Error classes
+- Email abstraction
+- Storage abstraction
+- Google Places abstraction
+- Server/client boundaries
+- Naming conventions
+- Dependency rules between modules
+
+After that, we can move into **frontend architecture/UI flows**, and then implementation can begin without Codex having to invent foundational architecture while writing code.
+## Organiser gallery implementation clarification — 2026-09-18
+
+The first gallery increment implements authenticated Admin/Manager uploads,
+browsing, single-photo downloads, and deletion. Public/gallery-token routes,
+settings and QR remain deferred.
+
+- Upload requests accept JPEG, PNG and WebP, 1 byte through 10 MiB each. The UI
+  selects at most 20 files per batch and uploads sequentially. No videos, SVG,
+  HEIC conversion, image editing, or bulk downloads/deletes in this increment.
+- The upload API reserves a server-issued staging key and binds its metadata to
+  the authenticated wedding and membership. Its PUT URL lasts 10 minutes and
+  signs Content-Type and Content-Length. Client bodies never supply weddingId.
+- Confirmation uses the documented body, matches the reserved metadata and
+  membership, checks actual R2 length/MIME and the image format signature, then
+  performs an ETag-conditional server-side copy to a new final key. Reads are
+  signed for 15 minutes. Replaying a PUT cannot overwrite a published photo.
+  Image signature checking is not full image decoding or malware scanning.
+- Confirmation is idempotent, including retries after an ambiguous response.
+  A pending upload can be confirmed until 24 hours after its PUT URL expires,
+  allowing reauthentication. Deleted uploads cannot be confirmed again.
+- Event assignment must reference an active event from the same wedding at
+  issuance. Existing photos remain visible if that event is later archived.
+- GET `/api/photos`: `limit` defaults to 24, maximum 48; `eventId=other` selects
+  unassigned Wedding Memories. Cursor encodes createdAt/_id and the active
+  event filter. Response retains `{ data, pagination: { nextCursor } }`, adding
+  `total` for the filtered count; each photo also includes mimeType and sizeBytes.
+  All queries include weddingId and READY state; pending/deleted rows are hidden.
+- GET `/api/photos/:photoId/download` returns `{ data: { url } }`: a newly signed
+  R2 GET with attachment Content-Disposition. The browser downloads directly
+  from R2; the app does not proxy the photo binary.
+- DELETE returns `{ data: { success: true } }` after R2 deletion and metadata
+  tombstoning. Storage failures retain metadata and return a retryable error.
+- Issuance is limited to 120 requests/member/15 minutes, then 600/wedding/15
+  minutes. Unauthenticated, malformed, and invalid-event requests do not consume
+  this quota. There is no application-wide photo quota shared by other weddings.
+- Private metadata and URL responses use Cache-Control: no-store. Provider
+  failures are mapped to a generic storage-unavailable error without logging
+  keys, credentials, signed URLs or raw provider responses.

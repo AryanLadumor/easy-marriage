@@ -35,14 +35,21 @@ export function WeddingForm({ timeZones, initialDetails }: WeddingFormProps) {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) return;
-    const entries = Array.from(new FormData(event.currentTarget));
-    const input = Object.fromEntries(initialDetails ? entries.filter(([name, value]) => {
+    const formData = new FormData(event.currentTarget);
+    const city = String(formData.get("location") ?? "").trim();
+    formData.delete("location");
+    const entries = Array.from(formData);
+    const details = Object.fromEntries(initialDetails ? entries.filter(([name, value]) => {
       const original = initialDetails[name as keyof typeof initialDetails] ?? "";
-      if (name === "description" && typeof value === "string") {
+      if (name === "description" && typeof value === "string" && typeof original === "string") {
         return normalizeWeddingDescription(value) !== normalizeWeddingDescription(original);
       }
       return value !== original;
     }) : entries);
+    const input = {
+      ...details,
+      ...(!editing || city !== (initialDetails.location?.city ?? "") ? { location: { city } } : {}),
+    };
     if (editing && !Object.keys(input).length) {
       router.replace("/wedding");
       return;
@@ -121,26 +128,25 @@ export function WeddingForm({ timeZones, initialDetails }: WeddingFormProps) {
             {fieldError("timezone")}
           </label>
         </div>
+        <div className={styles.fieldGrid}>
+          <label className={styles.field}>
+            Wedding city or location
+            <input name="location" defaultValue={initialDetails?.location?.city} placeholder="e.g. Udaipur" required={!editing || Boolean(initialDetails.location?.city)} maxLength={WEDDING_NAME_MAX_LENGTH} {...fieldAccessibility("location")} />
+            {fieldError("location")}
+          </label>
+          <label className={styles.field}>
+            Wedding title (optional)
+            <input name="title" defaultValue={initialDetails?.title} maxLength={WEDDING_NAME_MAX_LENGTH} {...fieldAccessibility("title")} />
+            {fieldError("title")}
+          </label>
+        </div>
       </fieldset>
 
-      {editing ? (
-        <label className={styles.field}>
-          Description (optional)
-          <textarea name="description" defaultValue={initialDetails.description} maxLength={WEDDING_DESCRIPTION_MAX_LENGTH} rows={3} disabled={pending} {...fieldAccessibility("description")} />
-          {fieldError("description")}
-        </label>
-      ) : <fieldset className={styles.group} disabled={pending} aria-describedby={error?.fields?.ownRole ? "role-note error-ownRole" : "role-note"}>
-        <legend className={styles.roleLegend}>
-          <span className={styles.eyebrow}>Your admin role</span>
-          Which admin role is yours?
-        </legend>
-        <div className={styles.roleGrid}>
-          <label className={styles.roleChoice}><input type="radio" name="ownRole" value="bride" required /> Bride</label>
-          <label className={styles.roleChoice}><input type="radio" name="ownRole" value="groom" required /> Groom</label>
-        </div>
-        <p className={styles.roleNote} id="role-note">You’ll be the first admin. The other admin can join later.</p>
-        {fieldError("ownRole")}
-      </fieldset>}
+      <label className={styles.field}>
+        Description (optional)
+        <textarea name="description" defaultValue={initialDetails?.description} maxLength={WEDDING_DESCRIPTION_MAX_LENGTH} rows={3} disabled={pending} {...fieldAccessibility("description")} />
+        {fieldError("description")}
+      </label>
 
       {error && <p className={styles.fieldError} role="alert">{error.message}</p>}
       {editing ? (

@@ -3,8 +3,8 @@ import { Icon } from "./icon";
 const features = [
   { label: "Event management", icon: "calendar", title: "Ceremony calendar & timelines", description: "Keep dates, venues, and schedules together across a multi-day celebration.", examples: ["Haldi & Mehendi", "Sangeet Night", "Wedding & Reception"] },
   { label: "Task planning", icon: "check", title: "Clear checklists", description: "Give each task an owner and a due date so everyone knows what to do next.", examples: ["Finalize menu · Done", "Confirm décor · Due Fri"] },
-  { label: "Guest management", icon: "users", title: "Effortless RSVP tracking", description: "Organize guest groups and see who’s attending each event.", examples: ["Kapoor family · Confirmed", "Ananya Sharma · Pending"] },
-  { label: "Expense tracking", icon: "wallet", title: "Recorded payments", description: "Keep deposits and completed vendor payments together for easy reference.", examples: ["Venue · ₹14.2L", "Décor · ₹5.8L", "Photography · ₹4.8L"] },
+  { label: "Guest management", icon: "users", title: "RSVP tracking", description: "Choose which events each party is invited to and track how many guests confirm.", examples: ["Kapoor family · Confirmed", "Ananya Sharma · Pending"] },
+  { label: "Expense tracking", icon: "wallet", title: "Wedding expenses", description: "Track what you’ve spent or committed across wedding events and vendors.", examples: ["Venue · ₹14.2L", "Décor · ₹5.8L", "Photography · ₹4.8L"] },
   { label: "Vendor management", icon: "store", title: "Vendor contacts & details", description: "Keep vendor contact information and notes in one place.", examples: [] },
   { label: "Digital invitations", icon: "mail", title: "Personalized invites with RSVP", description: "Share invitation links that show each guest the events they’re invited to.", examples: [] },
 ] as const;

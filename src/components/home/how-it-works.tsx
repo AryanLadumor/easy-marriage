@@ -1,6 +1,6 @@
 const steps = [
   ["Create your wedding", "Set up your workspace and add your events."],
-  ["Plan together", "Invite organizers and coordinate tasks, guests, vendors, and expenses."],
+  ["Plan together", "Invite wedding members and coordinate tasks, guests, vendors, and expenses."],
   ["Celebrate effortlessly", "Share invitations, publish your wedding website, and welcome guests."],
 ] as const;
 

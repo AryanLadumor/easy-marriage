@@ -47,10 +47,29 @@ Last updated December 10, 2026. Development branch `dev`.
 - The wedding overview header shows the signed-in account name, the admin or organizer label, and **Sign out**. It uses the existing Better Auth session and sign-out endpoint. The public homepage navigation shows **Wedding workspace** for signed-in users and **Sign in** for visitors.
 - Passed lint, TypeScript, the production build, and Chrome checks with a disposable local database. Verified desktop and mobile navigation, the 320 px overview header, routing to onboarding for an account without a wedding, sign-out confirmation, and session revocation.
 
+## December 10, 2026 — V1 requirements and architecture
+
+- Aligned the local PRD, system design, database design and API design to the supplied Make My Marriage V1 references under the EasyMarriage name. The target uses Admin and Manager memberships, invitation-level RSVP, vendor discovery and a guest gallery QR.
+- Recorded Better Auth with verified email, MongoDB Atlas, Vercel and Vercel Cron, private Cloudflare R2, Resend and Google Places. The development verification outbox remains active until production email is connected.
+- Replaced the abbreviated repository docs with the full supplied references. Adapted the project name and Better Auth details and preserved the source implementation notes as reference material. Those notes do not record EasyMarriage implementation milestones.
+- Compared the four repository docs directly against the sources and checked the Git diff while allowing the source Markdown's trailing spaces.
+
+### December 10, 2026 — Existing feature alignment
+
+- Compared the running feature scope in the code with the four design documents. Updated the local homepage copy and sample workspace for Admins and Managers, invitation-level RSVP, the gallery QR, V1 wedding themes, expense tracking and upcoming tasks. Passed lint, type checking and `git diff --check -- src`.
+
+### December 10, 2026 — Wedding onboarding and membership alignment
+
+- New weddings require a location and assign the creator the Admin role on the server. Creation and editing support optional titles and descriptions. Admins and Managers can edit their own wedding. Existing weddings can be edited before a location is added. Preserved the existing API URLs and stale-edit protection.
+- Added a previewable role migration for the existing `memberships` collection. Legacy Bride/Groom reads as Admin and Organizer reads as Manager during rollout. The migration converts those roles and retires the slot index while retaining active-user uniqueness.
+- Passed lint, type checking, a webpack production build and HTTP checks against a disposable MongoDB replica set. Verified concurrent create, validation, Manager edit, stale wedding rejection, and migration preview, apply and repeat behavior with existing session access. The default Turbopack build hit a Windows junction permission error.
+- Applied the migration on development Atlas. The post-migration read found two active Admins, both active weddings, the unique active-user index intact and the old slot index removed.
+- The developer verified their existing wedding opened as Admin, saved a temporary title, refreshed to confirm it persisted and restored the original title. The Atlas migration and browser verification were for development only. Source and documentation changes are recorded on `dev`.
+
 ## Remaining work
 
 - Signup rejects passwords shorter than eight characters. The form still gives a generic error for that case.
-- Production signup needs controlled pilot onboarding and verification email delivery. Per-client throttling belongs in deployment work, once only NGINX can reach Next.js and NGINX replaces incoming client IP headers.
-- **Proposed next feature:** invite the second wedding admin. Cover uploads, organizer invitations, and adding events remain separate tasks.
+- Proposed next feature for planning is wedding member invitations and role management. Older weddings can add their location in Edit details. Cover uploads remain part of the private R2 media work.
+- Connect Resend verification and password recovery before production signup. Configure and verify Vercel, Cron, private R2, and database access before the pilot. Gallery, guest invitations and RSVP, and vendor discovery remain planned features.
 
 Use the [PRD](docs/PRD.md), [SDD](docs/SDD.md), [database design](docs/DATABASE_DESIGN.md), and [API design](docs/API_DESIGN.md) for requirements and implementation decisions.

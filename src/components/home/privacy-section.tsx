@@ -4,7 +4,7 @@ const privacy = [
   { title: "Private guest information", icon: "shield", description: "Guest contact details and RSVP records stay out of the public website." },
   { title: "Personal invitation links", icon: "link", description: "Guests use their own links to see the details shared with them." },
   { title: "Controlled gallery access", icon: "photo", description: "Private galleries are available to authorized guests." },
-  { title: "Role-based access", icon: "lock", description: "Couples and organizers have permissions suited to their roles." },
+  { title: "Role-based access", icon: "lock", description: "Admins and Managers can plan together. Admins control member access." },
 ] as const;
 
 export function PrivacySection() {

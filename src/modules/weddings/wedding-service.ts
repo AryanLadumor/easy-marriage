@@ -1,0 +1,181 @@
+import "server-only";
+
+import { MongoNetworkError, MongoServerError, MongoServerSelectionError, ObjectId, type Collection } from "mongodb";
+import { getAuth } from "@/lib/auth";
+import { getAuthConfig } from "@/lib/auth-config";
+import { getMongoConnection } from "@/lib/mongodb";
+import type { AdminRole, WeddingInput } from "./wedding-input";
+
+type WeddingRecord = Omit<WeddingInput, "ownRole"> & {
+  _id: ObjectId;
+  status: "active" | "archived";
+  createdBy: string;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+type MembershipRecord = {
+  _id: ObjectId;
+  weddingId: ObjectId;
+  userId: string;
+  role: AdminRole | "organizer";
+  status: "active" | "revoked";
+  joinedAt: Date;
+};
+
+export class WeddingError extends Error {
+  constructor(public status: number, public code: string, message: string) {
+    super(message);
+  }
+}
+
+type FailureCategory = "database_connection" | "session_lookup" | "membership_indexes" | "create_transaction";
+
+export class WeddingOperationError extends Error {
+  readonly category: FailureCategory;
+
+  constructor(category: FailureCategory, error: unknown) {
+    super("Wedding operation failed");
+    this.category = error instanceof MongoNetworkError || error instanceof MongoServerSelectionError
+      ? "database_connection"
+      : category;
+  }
+}
+
+async function getWeddingContext(headers: Headers, responseHeaders?: Headers) {
+  const config = getAuthConfig();
+  if (!config) throw new WeddingError(503, "SERVICE_UNAVAILABLE", "The wedding workspace is temporarily unavailable.");
+  const { client, db } = await getMongoConnection(config).catch((error: unknown) => {
+    throw new WeddingOperationError("database_connection", error);
+  });
+  const auth = await getAuth();
+  // Server Components can read sessions, but only a writable response can renew the cookie.
+  const result = await auth?.api.getSession({
+    headers,
+    query: { disableRefresh: !responseHeaders },
+    returnHeaders: true,
+  }).catch((error: unknown) => {
+    if (error instanceof Error && "statusCode" in error && error.statusCode === 401) return null;
+    throw new WeddingOperationError("session_lookup", error instanceof Error ? error.cause ?? error : error);
+  });
+  if (result && responseHeaders) {
+    for (const cookie of result.headers.getSetCookie()) responseHeaders.append("Set-Cookie", cookie);
+  }
+  const session = result?.response;
+  if (!session) throw new WeddingError(401, "UNAUTHENTICATED", "Sign in to continue.");
+  if (!session.user.emailVerified) throw new WeddingError(403, "EMAIL_NOT_VERIFIED", "Verify your email to continue.");
+  return {
+    userId: session.user.id,
+    client,
+    weddings: db.collection<WeddingRecord>("weddings"),
+    memberships: db.collection<MembershipRecord>("memberships"),
+  };
+}
+
+let membershipIndexes: Promise<string[]> | undefined;
+
+function ensureMembershipIndexes(memberships: Collection<MembershipRecord>) {
+  // Ensure the constraints before the first write. MongoDB reuses existing indexes.
+  membershipIndexes ??= memberships.createIndexes([
+    {
+      name: "one_active_wedding_per_user",
+      key: { userId: 1 },
+      unique: true,
+      partialFilterExpression: { status: "active" },
+    },
+    {
+      name: "one_active_member_per_admin_slot",
+      key: { weddingId: 1, role: 1 },
+      unique: true,
+      partialFilterExpression: { status: "active", role: { $in: ["bride", "groom"] } },
+    },
+  ]).catch((error: unknown) => {
+    membershipIndexes = undefined;
+    throw new WeddingOperationError("membership_indexes", error);
+  });
+  return membershipIndexes;
+}
+
+function weddingDetails(wedding: WeddingRecord) {
+  return {
+    id: wedding._id.toHexString(),
+    brideName: wedding.brideName,
+    groomName: wedding.groomName,
+    primaryDate: wedding.primaryDate,
+    timezone: wedding.timezone,
+    status: wedding.status,
+  };
+}
+
+function alreadyHasWedding() {
+  return new WeddingError(409, "WEDDING_ALREADY_EXISTS", "You already have a wedding workspace.");
+}
+
+export async function createWedding(headers: Headers, input: WeddingInput, responseHeaders: Headers) {
+  const { userId, client, weddings, memberships } = await getWeddingContext(headers, responseHeaders);
+  await ensureMembershipIndexes(memberships);
+
+  const now = new Date();
+  const wedding: WeddingRecord = {
+    _id: new ObjectId(),
+    brideName: input.brideName,
+    groomName: input.groomName,
+    primaryDate: input.primaryDate,
+    timezone: input.timezone,
+    status: "active",
+    createdBy: userId,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const membership: MembershipRecord = {
+    _id: new ObjectId(),
+    weddingId: wedding._id,
+    userId,
+    role: input.ownRole,
+    status: "active",
+    joinedAt: now,
+  };
+
+  try {
+    await client.withSession((session) => session.withTransaction(async () => {
+      if (await memberships.findOne({ userId, status: "active" }, { session, projection: { _id: 1 } })) {
+        throw alreadyHasWedding();
+      }
+      await weddings.insertOne(wedding, { session });
+      await memberships.insertOne(membership, { session });
+    }));
+  } catch (error) {
+    if (error instanceof WeddingError) throw error;
+    if (error instanceof MongoServerError && error.code === 11000 &&
+      await memberships.findOne({ userId, status: "active" }, { projection: { _id: 1 } })) {
+      throw alreadyHasWedding();
+    }
+    throw new WeddingOperationError("create_transaction", error);
+  }
+
+  return {
+    wedding: weddingDetails(wedding),
+    membership: { id: membership._id.toHexString(), role: membership.role },
+  };
+}
+
+export async function getCurrentWedding(headers: Headers, responseHeaders?: Headers) {
+  const { userId, weddings, memberships } = await getWeddingContext(headers, responseHeaders);
+  const membership = await memberships.findOne({ userId, status: "active" });
+  if (!membership) return null;
+
+  const wedding = await weddings.findOne({ _id: membership.weddingId, status: "active" });
+  if (!wedding) throw new WeddingError(404, "WEDDING_NOT_FOUND", "Your wedding workspace is unavailable.");
+
+  const admins = await memberships.find({
+    weddingId: membership.weddingId,
+    status: "active",
+    role: { $in: ["bride", "groom"] },
+  }, { projection: { role: 1, userId: 1 } }).toArray();
+
+  return {
+    wedding: weddingDetails(wedding),
+    membership: { role: membership.role },
+    admins: admins.map(({ role, userId: adminId }) => ({ role, isYou: adminId === userId })),
+  };
+}

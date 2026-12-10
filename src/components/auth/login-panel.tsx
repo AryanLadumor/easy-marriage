@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { authClient } from "@/lib/auth-client";
+import { WeddingEntryLink } from "@/components/wedding/wedding-entry-link";
 import { AuthForm } from "./auth-form";
 import styles from "./auth.module.css";
 
@@ -35,6 +36,7 @@ export function LoginPanel() {
         <h1 id="auth-heading" className={styles.title}>You’re signed in.</h1>
         <p className={styles.intro}>Signed in as {session.user.email}.</p>
         <div className={styles.fields}>
+          <WeddingEntryLink className={styles.workspaceLink} />
           <button type="button" className={styles.submit} onClick={signOut} disabled={signingOut}>
             {signingOut ? "Signing out…" : "Sign out"}
           </button>

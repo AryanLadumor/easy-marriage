@@ -260,7 +260,7 @@ Website builder writes presentation settings, not duplicate copies of events. Pu
 
 | Method and path | Who | Input → result |
 |---|---|---|
-| GET /website/draft | A | current draft and revision (create default during wedding setup) |
+| GET /website/draft | A | current draft and revision (initialize the default in the website editor milestone, including for existing weddings) |
 | PATCH /website/draft | A | expectedRevision, theme?, sections?, colors?, content?, slug? → saved draft |
 | POST /website/publish | A | expectedRevision → published revision + URL |
 | POST /website/unpublish | A | no body → status unpublished |

@@ -1,4 +1,5 @@
 import "server-only";
+import { getEmailDelivery } from "./transactional-email";
 
 const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -27,19 +28,22 @@ export function getAuthConfig() {
     return null;
   }
 
+  const development = process.env.NODE_ENV === "development";
+  const emailDelivery = getEmailDelivery(development, loopback);
   return {
     mongoURI: MONGODB_URI,
     databaseName: MONGODB_DB_NAME,
     secret: BETTER_AUTH_SECRET,
     baseURL: url.origin,
-    localSignup: process.env.NODE_ENV === "development" && loopback &&
-      process.env.AUTH_DEV_OUTBOX === "true",
+    localSignup: development && loopback && (emailDelivery.outbox || emailDelivery.resend),
+    emailDelivery,
   };
 }
 
-export function getAuthAvailability(signup = false) {
+export function getAuthAvailability(signup = false, invitation = false) {
   const config = getAuthConfig();
   if (!config) return "unconfigured";
-  if (signup && !config.localSignup) return "signup-closed";
+  if (signup && !(config.emailDelivery.outbox || config.emailDelivery.resend)) return "signup-closed";
+  if (signup && !config.localSignup && !invitation) return "signup-closed";
   return "ready";
 }

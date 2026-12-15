@@ -85,7 +85,10 @@ export default async function WeddingOverviewPage({ searchParams }: {
           </section>
 
           <section className={styles.card} aria-labelledby="admins-heading">
-            <h2 className={styles.sectionTitle} id="admins-heading">Administrators</h2>
+            <div className={styles.cardHeader}>
+              <h2 className={styles.sectionTitle} id="admins-heading">Administrators</h2>
+              {admin && <Link className={styles.secondaryAction} href="/wedding/members">Wedding members</Link>}
+            </div>
             <dl className={styles.admins}>
               <div>
                 <dt>Active admins</dt>

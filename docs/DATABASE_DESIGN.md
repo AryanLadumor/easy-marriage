@@ -689,6 +689,8 @@ Application logic must enforce:
 
 # 28. Wedding Member Invitations
 
+The implementation stores a token digest. On retries, the server can derive the same token from the invite ID and the server secret so Resend receives the same message and idempotency key. Delivery attempts track their last claim and result separately from invitation status. Member mutations and acceptance serialize on the wedding revision so concurrent changes preserve the final Admin and one-wedding constraints.
+
 ## Collection
 
 ```text

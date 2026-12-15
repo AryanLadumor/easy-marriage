@@ -13,9 +13,10 @@ type WeddingRecord = WeddingDetails & {
   createdBy: string;
   createdAt: Date;
   updatedAt: Date;
+  membershipRevision?: number;
 };
 
-type MembershipRecord = {
+export type MembershipRecord = {
   _id: ObjectId;
   weddingId: ObjectId;
   userId: string;
@@ -44,11 +45,28 @@ export class WeddingOperationError extends Error {
 }
 
 async function getWeddingContext(headers: Headers, responseHeaders?: Headers) {
+  const user = await getWeddingUser(headers, responseHeaders);
+  if (!user) throw new WeddingError(401, "UNAUTHENTICATED", "Sign in to continue.");
+  if (!user.emailVerified) throw new WeddingError(403, "EMAIL_NOT_VERIFIED", "Verify your email to continue.");
+  return { ...await getWeddingStore(), userId: user.id, viewerName: user.name };
+}
+
+export async function getWeddingStore() {
   const config = getAuthConfig();
   if (!config) throw new WeddingError(503, "SERVICE_UNAVAILABLE", "The wedding workspace is temporarily unavailable.");
   const { client, db } = await getMongoConnection(config).catch((error: unknown) => {
     throw new WeddingOperationError("database_connection", error);
   });
+  return {
+    client,
+    db,
+    weddings: db.collection<WeddingRecord>("weddings"),
+    memberships: db.collection<MembershipRecord>("memberships"),
+  };
+}
+
+export async function getWeddingUser(headers: Headers, responseHeaders?: Headers) {
+  if (!getAuthConfig()) throw new WeddingError(503, "SERVICE_UNAVAILABLE", "The wedding workspace is temporarily unavailable.");
   const auth = await getAuth();
   // Server Components can read sessions, but only a writable response can renew the cookie.
   const result = await auth?.api.getSession({
@@ -62,21 +80,12 @@ async function getWeddingContext(headers: Headers, responseHeaders?: Headers) {
   if (result && responseHeaders) {
     for (const cookie of result.headers.getSetCookie()) responseHeaders.append("Set-Cookie", cookie);
   }
-  const session = result?.response;
-  if (!session) throw new WeddingError(401, "UNAUTHENTICATED", "Sign in to continue.");
-  if (!session.user.emailVerified) throw new WeddingError(403, "EMAIL_NOT_VERIFIED", "Verify your email to continue.");
-  return {
-    userId: session.user.id,
-    viewerName: session.user.name,
-    client,
-    weddings: db.collection<WeddingRecord>("weddings"),
-    memberships: db.collection<MembershipRecord>("memberships"),
-  };
+  return result?.response?.user ?? null;
 }
 
 let membershipIndexes: Promise<string[]> | undefined;
 
-function ensureMembershipIndexes(memberships: Collection<MembershipRecord>) {
+export function ensureMembershipIndexes(memberships: Collection<MembershipRecord>) {
   // Ensure the constraints before the first write. MongoDB reuses existing indexes.
   membershipIndexes ??= memberships.createIndexes([
     {
@@ -206,6 +215,6 @@ export async function getCurrentWedding(headers: Headers, responseHeaders?: Head
   };
 }
 
-function membershipRole(role: MembershipRecord["role"]): MembershipRole {
+export function membershipRole(role: MembershipRecord["role"]): MembershipRole {
   return role === "manager" || role === "organizer" ? "manager" : "admin";
 }

@@ -1,26 +1,25 @@
 import "server-only";
 
-import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { mongodbAdapter } from "@better-auth/mongo-adapter";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { getAuthConfig } from "./auth-config";
 import { getMongoConnection } from "./mongodb";
 import { INVALID_SIGNUP_NAME, normalizeSignupName } from "./signup-name";
+import { sendTransactionalEmail } from "./transactional-email";
+import { acceptInvitationPath, canRegisterInvitedMember, invitationLoginPath } from "@/modules/weddings/member-invitation-store";
 
-async function writeDevelopmentVerification(email: string, url: string) {
-  const inbox = join(process.cwd(), ".auth-mail");
-  const file = createHash("sha256").update(email).digest("hex") + ".txt";
+function verificationLink(url: string) {
   const verifyURL = new URL(url);
-  verifyURL.searchParams.set("callbackURL", "/login");
-  await mkdir(inbox, { recursive: true, mode: 0o700 });
-  await writeFile(join(inbox, file), `To: ${email}\n\nVerify your EasyMarriage email:\n${verifyURL.href}\n`, { mode: 0o600 });
+  const callback = verifyURL.searchParams.get("callbackURL");
+  verifyURL.searchParams.set("callbackURL",
+    callback === invitationLoginPath || callback === acceptInvitationPath ? invitationLoginPath : "/login");
+  return verifyURL.href;
 }
 
 async function createAuth(config: NonNullable<ReturnType<typeof getAuthConfig>>) {
   const { client, db } = await getMongoConnection(config);
+  const emailAvailable = config.emailDelivery.outbox || config.emailDelivery.resend;
   return betterAuth({
     appName: "EasyMarriage",
     baseURL: config.baseURL,
@@ -28,7 +27,7 @@ async function createAuth(config: NonNullable<ReturnType<typeof getAuthConfig>>)
     database: mongodbAdapter(db, { client }),
     emailAndPassword: {
       enabled: true,
-      disableSignUp: !config.localSignup,
+      disableSignUp: !emailAvailable,
       requireEmailVerification: true,
       autoSignIn: false,
       minPasswordLength: 8,
@@ -37,7 +36,10 @@ async function createAuth(config: NonNullable<ReturnType<typeof getAuthConfig>>)
     databaseHooks: {
       user: {
         create: {
-          before: async (user) => {
+          before: async (user, context) => {
+            if (!config.localSignup && !(await canRegisterInvitedMember(user.email, context?.headers ?? context?.request?.headers))) {
+              throw new APIError("FORBIDDEN", { message: "Open a pending wedding member invitation before creating an account." });
+            }
             const name = normalizeSignupName(user.name);
             if (name === null) throw APIError.from("BAD_REQUEST", INVALID_SIGNUP_NAME);
             return { data: { ...user, name } };
@@ -45,12 +47,22 @@ async function createAuth(config: NonNullable<ReturnType<typeof getAuthConfig>>)
         },
       },
     },
-    emailVerification: config.localSignup
+    emailVerification: emailAvailable
       ? {
           sendOnSignUp: true,
           sendOnSignIn: true,
           sendVerificationEmail: async ({ user, url }) => {
-            await writeDevelopmentVerification(user.email, url);
+            try {
+              await sendTransactionalEmail({
+                kind: "verification",
+                to: user.email,
+                subject: "Verify your EasyMarriage email",
+                text: `Verify your email to continue to EasyMarriage.\n\n${verificationLink(url)}`,
+              }, config.emailDelivery);
+            } catch {
+              // Keep public verification responses generic for addresses with or without accounts.
+              console.error("EasyMarriage could not complete verification email delivery.");
+            }
           },
         }
       : undefined,

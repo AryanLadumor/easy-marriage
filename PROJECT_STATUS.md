@@ -1,6 +1,6 @@
 # EasyMarriage project status
 
-Last updated December 10, 2026. Development branch `dev`.
+Last updated December 15, 2026. Development branch `dev`.
 
 ## Milestones
 
@@ -66,10 +66,48 @@ Last updated December 10, 2026. Development branch `dev`.
 - Applied the migration on development Atlas. The post-migration read found two active Admins, both active weddings, the unique active-user index intact and the old slot index removed.
 - The developer verified their existing wedding opened as Admin, saved a temporary title, refreshed to confirm it persisted and restored the original title. The Atlas migration and browser verification were for development only. Source and documentation changes are recorded on `dev`.
 
+### December 11, 2026 — Wedding member invitations and roles
+
+- Built Admin-only Wedding Members settings, the invite dialog, invitation acceptance and role, removal and revocation confirmations from the Stitch desktop and mobile designs and secondary state sheet. Managers keep standard workspace access. The server checks verified email, wedding scope, invitation expiry and one active wedding per account. Membership transactions preserve an Admin even during concurrent role changes or removals.
+- Added server-side Resend delivery and the local development outbox. Links exchange a private token for an HttpOnly cookie that survives the existing Better Auth account flow. Production signup requires a matching invitation and configured Resend email.
+- Passed lint, type checking, the webpack production build and `git diff --check`. Disposable MongoDB HTTP checks covered invitation delivery to the local outbox, verified signup, acceptance and replay, duplicate invites, wedding isolation, Manager restrictions, revoke, conflicting Admin demotions and immediate loss of access. The final production build passed a mocked Resend check for delivery, invite-only signup, the fixed invited-email field, verification and Admin acceptance. No live Resend send or Atlas write ran for this feature. Changes are local.
+- Started the webpack development server on December 11, 2026. Home and signup returned HTTP 200. After the developer activated the current IP in Atlas, a read-only ping reached `easymarriage_dev` and Wedding Members redirected signed-out requests to login.
+- Added visible **Sign up** and **Sign in** buttons to the homepage hero for signed-out visitors. Signed-in members get **Wedding workspace**. Lint, type checking and the local HTTP check for both hero links and destinations passed. This change is local.
+- Added `RESEND_DEV_DELIVERY` so localhost can send member invitations and Better Auth verification emails through Resend while keeping local signup available. Confirmed the current `.env.local` uses the outbox and has no Resend key or sender. Lint, type checking and mocked checks for transport selection, missing credentials and production signup passed. Live delivery awaits credentials and a sender. This change is local.
+- The developer added a Resend key and sender on December 11, 2026. Enabled live development delivery and restarted localhost. The homepage returned HTTP 200, but the Atlas ping failed during TLS and the member page request timed out. Live delivery remains unverified. No email was sent during restart checks.
+
+### December 13, 2026 — Signup verification delivery
+
+- Confirmed local signup is configured for live Resend delivery with a `resend.dev` test sender. Resend accepted a request to its delivery simulator. The test sender is restricted to the Resend account email for real inboxes. Development Atlas answered a read-only ping. No user inbox was tested.
+- Signup now explains the active delivery mode and lets users request another verification link. Resend error logs include the HTTP status without publishing the address, provider response, or verification link. The public verification reply stays generic.
+- Passed lint, TypeScript, the webpack build, and mocked Better Auth checks on disposable MongoDB for signup, resend, verification, login, and provider rejection. The running localhost signup page returned HTTP 200 and showed the test sender notice. Changes are local. A verified sender is still needed for delivery to other addresses.
+
+### December 15, 2026 — Guided invitation onboarding
+
+- The private invitation page now picks the next step for the invited email: create an account, request a verification link, sign in, accept the invite, or switch accounts if the signed-in email differs. Invitation sign-in and signup prefill and lock the invited email. Account status stays out of the public invitation API.
+- Passed lint, TypeScript, the webpack production build, and local HTTP and Chrome checks with disposable MongoDB and mocked email. Verified the invitation survives verification, account switching returns to the invitation, and expired or revoked links stay unavailable. Changes are local. Live inbox delivery was not tested.
+
+### December 15, 2026 — Local outbox and Resend together
+
+- Development can save signup verification and member invitation emails to the outbox while sending a copy through Resend. The Resend test sender requires `RESEND_DEV_ALLOWED_EMAIL` and only sends to that address. A verified custom sender can send to any recipient when the local allowlist is blank. Production ignores the development options.
+- New messages use dated `latest-…txt` files under `.auth-mail/verification/` and `.auth-mail/invitations/`, with one current file per address and message type. Previous files remain in place. A Resend rejection leaves the outbox copy available.
+- Passed lint, TypeScript, the webpack build, mocked transport checks and the local Chrome and HTTP invitation flow with disposable MongoDB. No real email was sent and `.env.local` was left as configured. Changes are local.
+
+### December 15, 2026 — Invitation review fixes
+
+- Bound browser acceptance to the invitation shown in that tab and restricted delivery retries to their original pending, unexpired invitation. Applied development Resend controls on HTTPS hosts and restored the documented public invitation and member roster fields.
+- Passed lint, TypeScript, the webpack production build, and local Chrome and HTTP checks with disposable MongoDB and mocked email. Verified the two-tab conflict, the Retry delivery button, expired and revoked retry rejection, both API response shapes, and HTTPS development delivery rules.
+- Manual QA began in the signed-in Chrome development session. The existing Atlas-backed workspace displayed one Admin, one Manager, and zero pending invitations. `.env.local` selects `easymarriage_dev` and enables development Resend delivery; no recipient allowlist was configured. The local outbox currently has only two files at its root, with no verification or invitation subfolder files. No invitation or real email was sent during this check. The invitation workflows still need live manual verification in a controlled test setup.
+- A follow-up attempt to run outbox-only QA could not start a separate Next.js server because the existing project dev lock reported a server on port 3000, while its recorded PID was unavailable to the shell. The server restart attempt exited and no invitations were created. The temporary `.env.local` change was restored to `RESEND_DEV_DELIVERY=true`; live invitation QA remains pending.
+- Rechecked the outbox after the developer's manual activity: `.auth-mail/invitations/` contains one current invitation file and `.auth-mail/verification/` contains two current verification files, written on December 15 at 13:10–13:13 local filesystem time. The previous inventory was taken before these files appeared. File presence is confirmed; the full invitation flow and mail delivery behavior are not yet verified by this check.
+- Manual Chrome QA on the reset development wedding (Aryan and Arya) used the two supplied addresses. The sole Admin invited the second address as Manager; Pending invitations showed the role, and duplicate pending and existing-member invites were blocked. The different signed-in account was asked to switch. Invited signup locked the email, produced an outbox verification file, and requesting a fresh link replaced that file. Verification returned to invitation sign-in with the email locked; acceptance joined as Manager. The Manager had no Members navigation and direct Members access redirected. The Admin was prevented from changing the final Admin, promoted and demoted the test member, then removed access. The removed account could sign in but `/wedding` redirected to wedding creation. The test account remains registered, with no active membership. Two-tab conflict, replay, retry, expired/revoked links, API shapes, live Resend delivery, and Admin invitation onboarding remain unverified in this manual run.
+
+**Commit done.** The `dev` milestone includes wedding member access, guided invitations, verification email, dual outbox and Resend delivery, and the invitation review fixes. Manual QA confirmed the Manager invitation and access changes on development Atlas. Real inbox delivery remains pending.
+
 ## Remaining work
 
 - Signup rejects passwords shorter than eight characters. The form still gives a generic error for that case.
-- Proposed next feature for planning is wedding member invitations and role management. Older weddings can add their location in Edit details. Cover uploads remain part of the private R2 media work.
-- Connect Resend verification and password recovery before production signup. Configure and verify Vercel, Cron, private R2, and database access before the pilot. Gallery, guest invitations and RSVP, and vendor discovery remain planned features.
+- Review the member screens in a signed-in browser on desktop and mobile. Configure a verified Resend sender and verify a live invitation and verification email before the pilot.
+- Set up initial pilot Admin onboarding and password recovery. Configure Vercel, Cron, private R2 and database access before the pilot. Cover uploads, gallery, guest invitations and RSVP, and vendor discovery remain planned features.
 
 Use the [PRD](docs/PRD.md), [SDD](docs/SDD.md), [database design](docs/DATABASE_DESIGN.md), and [API design](docs/API_DESIGN.md) for requirements and implementation decisions.

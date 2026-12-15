@@ -29,19 +29,45 @@ export function AuthForm({
   mode,
   availability,
   signedOut = false,
+  invitation = false,
+  invitedEmail,
+  verificationDelivery = "email",
+  resendTestMode = false,
 }: {
   mode: "login" | "signup";
   availability: Availability;
   signedOut?: boolean;
+  invitation?: boolean;
+  invitedEmail?: string;
+  verificationDelivery?: "email" | "outbox" | "outbox-and-email";
+  resendTestMode?: boolean;
 }) {
   const signup = mode === "signup";
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const [complete, setComplete] = useState(false);
+  const [verificationEmail, setVerificationEmail] = useState("");
+  const [verificationNotice, setVerificationNotice] = useState("");
+  const verificationCallback = invitation ? "/login?invitation=1" : "/login";
+
+  async function requestVerificationEmail() {
+    setPending(true);
+    setError("");
+    setVerificationNotice("");
+    try {
+      const result = await authClient.sendVerificationEmail({ email: verificationEmail, callbackURL: verificationCallback });
+      if (result.error?.status === 429) setError("Too many attempts. Try again in a minute.");
+      else if (result.error) setError("We couldn’t request a verification link. Try again shortly.");
+      else setVerificationNotice("If the account still needs verification, a new link was requested.");
+    } catch {
+      setError("We couldn’t reach the server. Try again shortly.");
+    } finally {
+      setPending(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (availability !== "ready" || pending || complete) return;
+    if (availability !== "ready" || pending || verificationEmail) return;
 
     const form = event.currentTarget;
     const fields = new FormData(form);
@@ -57,8 +83,8 @@ export function AuthForm({
     setError("");
     try {
       const result = signup && name !== null
-        ? await authClient.signUp.email({ name, email, password, callbackURL: "/login" })
-        : await authClient.signIn.email({ email, password });
+        ? await authClient.signUp.email({ name, email, password, callbackURL: verificationCallback })
+        : await authClient.signIn.email({ email, password, ...(invitation ? { callbackURL: "/member-invitations/accept" } : {}) });
 
       if (result.error) {
         setError(errorMessage(result.error, signup));
@@ -66,7 +92,8 @@ export function AuthForm({
       }
 
       form.reset();
-      if (signup) setComplete(true);
+      if (signup) setVerificationEmail(email);
+      else if (invitation) window.location.replace("/member-invitations/accept");
     } catch {
       setError("We couldn’t reach the server. Try again shortly.");
     } finally {
@@ -81,15 +108,30 @@ export function AuthForm({
       </h1>
       <p className={styles.intro}>
         {signup
-          ? "Start organizing your wedding in one shared workspace."
-          : "Sign in to your wedding workspace and pick up where you left off."}
+          ? invitation ? "Create an account with your invited email to join the wedding." : "Start organizing your wedding in one shared workspace."
+          : invitation ? "Sign in with the invited email to accept your wedding invitation."
+            : "Sign in to your wedding workspace and pick up where you left off."}
       </p>
 
       {signedOut && <p className={styles.intro} role="status">You’re signed out.</p>}
 
-      {complete ? (
-        <div className={styles.fields} role="status">
-          <p>If this address can be registered, a verification link will be available in the local auth outbox. Verify your email before signing in.</p>
+      {signup && availability === "ready" && resendTestMode && (
+        <p className={styles.intro}>Resend test mode delivers only to the email address on your Resend account.</p>
+      )}
+
+      {verificationEmail ? (
+        <div className={styles.fields}>
+          <p role="status">{verificationDelivery === "outbox"
+            ? "Check .auth-mail/verification for your verification link before signing in."
+            : verificationDelivery === "outbox-and-email"
+            ? "Check .auth-mail/verification for your link. If your address is enabled for live delivery, also check your inbox."
+            : "If this address can be registered, check your inbox and spam folder for a verification link before signing in."}</p>
+          <button className={styles.submit} type="button" onClick={requestVerificationEmail} disabled={pending}>
+            {pending ? "Requesting link…" : "Request a new verification link"}
+          </button>
+          {verificationNotice && <p role="status">{verificationNotice}</p>}
+          {error && <p className={styles.feedbackError} role="alert">{error}</p>}
+          {invitation && <Link href="/login?invitation=1">Sign in after verifying</Link>}
         </div>
       ) : (
         <form method="post" className={styles.fields} onSubmit={submit}>
@@ -107,6 +149,8 @@ export function AuthForm({
               type="email"
               autoComplete={signup ? "email" : "username"}
               placeholder="you@example.com"
+              defaultValue={invitedEmail}
+              readOnly={Boolean(invitedEmail)}
               required
             />
           </div>
@@ -127,8 +171,10 @@ export function AuthForm({
       )}
 
       <p className={styles.switchPage}>
-        {signup ? "Already have an account?" : "New to EasyMarriage?"}{" "}
-        <Link href={signup ? "/login" : "/signup"}>{signup ? "Sign in" : "Create an account"}</Link>
+        {invitation ? <Link href="/member-invitations/accept" prefetch={false}>Back to invitation</Link> : <>
+          {signup ? "Already have an account?" : "New to EasyMarriage?"}{" "}
+          <Link href={signup ? "/login" : "/signup"}>{signup ? "Sign in" : "Create an account"}</Link>
+        </>}
       </p>
     </section>
   );

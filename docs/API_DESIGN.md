@@ -688,6 +688,10 @@ Admin only.
 
 Returns pending invitations for the current Wedding.
 
+## POST `/api/members/invitations/:invitationId/retry`
+
+Admin only. Retries delivery for the original invitation if it is still pending and unexpired. Keeps its recipient, role, token, and expiry. Creating a new invitation is a separate action.
+
 ---
 
 # 24. Revoke Member Invitation
@@ -707,6 +711,10 @@ rather than necessarily deleting it.
 ---
 
 # 25. Get Public Member Invitation
+
+Email links open `/member-invitations` with the credential in the URL fragment. The browser exchanges it through `POST /api/member-invitations/exchange` with a JSON `token` field, then opens `/member-invitations/accept`. The exchange sets a private HttpOnly cookie so the credential stays out of routine URL logs and survives sign-in. Invitation responses use `Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`.
+
+After validating the private invitation, the acceptance page checks the invited address and shows the next step. New users create an account, unverified users can request a verification link, and verified users sign in with the prefilled address. A matching signed-in user can accept. Someone signed in with a different account can switch accounts and return to the invitation. The public invitation API does not disclose whether the invited address already has an account.
 
 ## GET `/api/public/member-invitations/:token`
 
@@ -736,6 +744,8 @@ Do not expose internal Wedding information unnecessarily.
 ---
 
 # 26. Accept Wedding Member Invitation
+
+The browser page submits to `POST /api/member-invitations/accept` using the invitation cookie and an `expectedInvitationId` in the JSON body. A mismatch returns `409 INVITATION_CHANGED`. Both acceptance endpoints enforce the same verified email, membership and invitation checks.
 
 ## POST `/api/member-invitations/:token/accept`
 

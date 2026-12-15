@@ -14,7 +14,7 @@ export function weddingResponse(data: unknown, headers: Headers, status = 200) {
 }
 
 export function weddingErrorResponse(
-  operation: "create_wedding" | "get_current_wedding" | "update_current_wedding",
+  operation: string,
   error: unknown,
   headers: Headers,
   fields?: WeddingFieldErrors,

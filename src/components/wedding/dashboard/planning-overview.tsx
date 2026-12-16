@@ -1,3 +1,5 @@
+import { useRouter } from "next/navigation";
+import { eventHours, type EventSummary } from "@/modules/events/event";
 import { Icon } from "@/components/home/icon";
 import { sample } from "./sample";
 import styles from "./dashboard.module.css";
@@ -11,7 +13,6 @@ const rupees = (value: number) => "₹" + value.toLocaleString("en-IN");
 const spent = sample.expenses.reduce((sum, [, cost]) => sum + cost, 0);
 
 const metrics = [
-  ["Events", "calendar", sample.eventCount, "Wedding events"],
   ["Tasks", "check", sample.completed, "Tasks completed", sample.taskCount],
   ["Guests", "users", sample.guests, "Total guests"],
   ["RSVP", "mail", replies, "Invitations answered", invitations],
@@ -48,14 +49,21 @@ function RsvpRing() {
   );
 }
 
-export function PlanningOverview({ onPreview }: { onPreview: (feature: string) => void }) {
+export function PlanningOverview({ events, timezone, onPreview }: { events: EventSummary | null; timezone: string; onPreview: (feature: string) => void }) {
+  const router = useRouter();
+  const openEvents = () => router.push("/wedding/events");
   return (
     <section aria-labelledby="planning">
       <div className={styles.row}>
         <h2 id="planning">Planning overview</h2>
-        <span className={styles.sample}>Sample data</span>
+        <span className={styles.sample}>Sample data except events</span>
       </div>
       <div className={styles.metrics}>
+        <button onClick={openEvents}>
+          <span className={styles.row}>Events<Icon name="calendar" /></span>
+          <strong>{events?.count ?? "—"}</strong>
+          <span>{events ? "Wedding events" : "Events unavailable"}</span>
+        </button>
         {metrics.map(([label, icon, value, caption, total]) => (
           <button key={label} onClick={() => onPreview(label)}>
             <span className={styles.row}>{label}<Icon name={icon} /></span>
@@ -67,16 +75,24 @@ export function PlanningOverview({ onPreview }: { onPreview: (feature: string) =
       <div className={styles.panels}>
         <section id="events" className={styles.events}>
           <div className={styles.row}>
-            <h3>Upcoming events <span>Sample data</span></h3>
-            <button onClick={() => onPreview("Events")}>View all <Icon name="arrow" /></button>
+            <h3>Upcoming events</h3>
+            <button onClick={openEvents}>View all <Icon name="arrow" /></button>
           </div>
-          {sample.events.map(([day, month, event, time, venue]) => (
-            <button className={styles.event} key={event} onClick={() => onPreview("Events")}>
-              <span>{month}<b>{day}</b></span>
-              <span>{event}<small>{time} · {venue}</small></span>
-              <Icon name="chevron" />
-            </button>
-          ))}
+          {!events ? <p>Events unavailable. Open the schedule to retry.</p> :
+            !events.upcoming.length && <p>No upcoming celebrations scheduled.</p>}
+          {events?.upcoming.map(event => {
+            const date = new Date(event.startsAt);
+            return (
+              <button className={styles.event} key={event.id} data-type={event.type}
+                onClick={() => router.push("/wedding/events?event=" + event.id)}>
+                <span>{date.toLocaleString("en-GB", { month: "short", timeZone: timezone })}
+                  <b>{date.toLocaleString("en-GB", { day: "numeric", timeZone: timezone })}</b>
+                </span>
+                <span>{event.name}<small>{eventHours(event, timezone)}{event.venueName && " · " + event.venueName}</small></span>
+                <Icon name="chevron" />
+              </button>
+            );
+          })}
         </section>
         <section>
           <div className={styles.row}>

@@ -1,3 +1,4 @@
+import { eventSummary } from "@/modules/events/event-service";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { Dashboard } from "@/components/wedding/dashboard/dashboard";
@@ -21,6 +22,7 @@ export default async function WeddingOverviewPage({ searchParams }: {
 
   return (
     <Dashboard
+      events={await eventSummary(wedding.id).catch(() => null)}
       name={viewerName}
       admin={admin}
       adminCount={admins.length}

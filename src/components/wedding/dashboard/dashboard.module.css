@@ -202,7 +202,8 @@
   color: var(--wine);
 }
 .event b { font: bold 19px var(--serif); display: block; }
-.event:last-child > span:first-child { background: var(--wine); color: white; }
+.event { overflow-wrap: anywhere; }
+.event[data-type="WEDDING"] > span:first-child { background: var(--wine); color: white; }
 .event svg { margin-left: auto; transform: rotate(-90deg); width: 15px; }
 .panels small { margin-top: 3px; font-weight: normal; }
 .ring { width: 172px; margin: 12px auto 18px; position: relative; }

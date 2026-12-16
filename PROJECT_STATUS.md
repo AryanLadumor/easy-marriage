@@ -114,7 +114,15 @@ Last updated December 16, 2026. Development branch `dev`.
 
 - Fixed both P2 dashboard findings locally. The account dropdown stays open when sign-out disables the focused button. Upcoming events has its own sample label and anchor clearance. TypeScript, targeted ESLint and diff checks passed. Isolated headless Chrome at 1280, 390 and 320 px confirmed pending and failed sign-out feedback with a mocked failure, dismissal on outside focus and the visible label at `/wedding#events`. Signed-in QA and independent re-review remain pending.
 
-- Committed the dashboard and review fixes locally on `dev` after rerunning lint, type checking and the staged diff check. No push or deployment. Events is the next planned milestone.
+- Pushed the dashboard and review fixes to `origin/dev` in `bb1af7a`. Deployment of this commit was not verified.
+
+### December 16, 2026 — Wedding events
+
+- Added the responsive schedule at `/wedding/events`, event details, creation, editing and archive confirmation. The dashboard shows the active count and next four events. Other planning metrics remain samples.
+- Added wedding-scoped `/api/events` and `/api/events/[eventId]` using the existing MongoDB driver. Admins and Managers can manage events. Times use the wedding time zone, including overnight celebrations. Archived events retain their records. Stale changes return a conflict.
+- Passed lint, type checking, webpack production build, diff check and time conversion checks for India and US daylight saving transitions. An isolated local MongoDB replica set and signed-in Next.js tests covered validation, date filtering, permissions, cross-wedding access, stale changes and repeat archive requests. No live database or email service was used for these checks.
+- Signed-in headless Chrome checks passed for empty state, required fields, overnight create, details, editing, archiving back to empty, grouped dates, dashboard links and schedule widths of 320, 390 and 1280 px. The developer reported manual QA passed. Cover uploads are deferred.
+- Fixed the independent review’s P2 archive response finding. Local integration checks confirmed the first and repeated DELETE returned HTTP 200 with exactly `{"success":true}`, session renewal cookies and private no-store caching. Lint, type checking and staged diff checks passed after the fix. Approved for push to `dev`. Deployment remains unverified.
 
 ## Remaining work
 

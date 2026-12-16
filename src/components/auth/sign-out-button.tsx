@@ -1,13 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { authClient } from "@/lib/auth-client";
 
 export function SignOutButton({ className, errorClassName, onSignedOut, label = "Sign out" }: {
   className: string;
   errorClassName: string;
   onSignedOut: () => void;
-  label?: string;
+  label?: ReactNode;
 }) {
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);

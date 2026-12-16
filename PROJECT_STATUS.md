@@ -1,6 +1,6 @@
 # EasyMarriage project status
 
-Last updated December 15, 2026. Development branch `dev`.
+Last updated December 16, 2026. Development branch `dev`.
 
 ## Milestones
 
@@ -104,10 +104,22 @@ Last updated December 15, 2026. Development branch `dev`.
 
 **Commit done.** The `dev` milestone includes wedding member access, guided invitations, verification email, dual outbox and Resend delivery, and the invitation review fixes. Manual QA confirmed the Manager invitation and access changes on development Atlas. Real inbox delivery remains pending.
 
+### December 16, 2026 — Wedding dashboard
+
+- Reworked `/wedding` using the Stitch Wedding Overview and Dashboard V2 screens. The saved wedding, time-zone countdown, role and account actions accompany labelled sample metrics, event and task lists, an invitation-level RSVP ring and expense bars. Unfinished actions show Coming Soon. No new database writes or dependencies.
+- Lint, type checking, webpack production build and diff check passed. Chrome checks with isolated fixture data covered desktop and mobile layouts down to 320 px, the account menu, Admin and Manager navigation and Coming Soon. Chrome showed a hydration warning for browser-added `bis_*` attributes absent from the server HTML. Signed-in integration QA remains pending.
+- The developer reported the earlier deployment live on www.easymarriage.site and email working. Specific live delivery flows were not independently retested.
+- Refined the banner with a gold ampersand, separate wedding title, date/location/time zone icons and photo fades. Added a slim scrolling menu, header avatar and notification bell. Chrome showed the initial banner at 320, 390 and 1280 px. Account settings and notifications show Coming Soon.
+- Removed the duplicate profile from the sidebar and mobile drawer. The top-right dropdown has a tinted identity header and separate icon buttons for settings and sign-out. Sign-out keeps the existing handler. Lint, type checking and static rendering checks for Admin and Manager passed, including a single account menu and Admin-only member links. Final browser interaction and visual review remain pending. Local changes only.
+
+- Fixed both P2 dashboard findings locally. The account dropdown stays open when sign-out disables the focused button. Upcoming events has its own sample label and anchor clearance. TypeScript, targeted ESLint and diff checks passed. Isolated headless Chrome at 1280, 390 and 320 px confirmed pending and failed sign-out feedback with a mocked failure, dismissal on outside focus and the visible label at `/wedding#events`. Signed-in QA and independent re-review remain pending.
+
+- Committed the dashboard and review fixes locally on `dev` after rerunning lint, type checking and the staged diff check. No push or deployment. Events is the next planned milestone.
+
 ## Remaining work
 
 - Signup rejects passwords shorter than eight characters. The form still gives a generic error for that case.
-- Review the member screens in a signed-in browser on desktop and mobile. Configure a verified Resend sender and verify a live invitation and verification email before the pilot.
+- Review the dashboard and member screens signed in on desktop and mobile. Confirm both invitation and verification delivery before the pilot. Replace dashboard samples as each module ships.
 - Set up initial pilot Admin onboarding and password recovery. Configure Vercel, Cron, private R2 and database access before the pilot. Cover uploads, gallery, guest invitations and RSVP, and vendor discovery remain planned features.
 
 Use the [PRD](docs/PRD.md), [SDD](docs/SDD.md), [database design](docs/DATABASE_DESIGN.md), and [API design](docs/API_DESIGN.md) for requirements and implementation decisions.

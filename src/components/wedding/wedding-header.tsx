@@ -17,6 +17,7 @@ export function WeddingHeader({ overview = false, editing = false, members = fal
           <nav className={styles.navigation} aria-label="Wedding navigation">
             <Link href="/wedding" aria-current={overview ? "page" : undefined}>Overview</Link>
             <Link href="/wedding/events" prefetch={false}>Events</Link>
+            <Link href="/wedding/tasks" prefetch={false}>Tasks</Link>
             {account?.admin && <Link href="/wedding/members" aria-current={members ? "page" : undefined}>Members</Link>}
           </nav>
         )}

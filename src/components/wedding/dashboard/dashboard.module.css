@@ -216,7 +216,7 @@
 .panels p { font-size: 13px; color: var(--muted); margin: 17px 0 7px; }
 .bar { height: 7px; background: var(--home-blush); border-radius: 10px; }
 .bar span { display: block; height: 100%; background: var(--wine); border-radius: inherit; }
-.task { padding: 12px 0; }
+.task { padding: 12px 0; overflow-wrap: anywhere; }
 .task + .task { border-top: var(--line); }
 .expense { margin-top: 22px; }
 .expense:nth-child(4) .bar span { background: #b15f74; }

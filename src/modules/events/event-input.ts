@@ -5,7 +5,7 @@ function invalid(message: string): never {
   throw new WeddingError(400, "VALIDATION_ERROR", message);
 }
 
-function timestamp(value: unknown) {
+export function timestamp(value: unknown) {
   if (typeof value !== "string" ||
     !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value)) {
     invalid("Use an ISO date and time with a time zone offset.");

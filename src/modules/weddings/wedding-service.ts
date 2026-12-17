@@ -209,6 +209,7 @@ export async function getCurrentWedding(headers: Headers, responseHeaders?: Head
 
   return {
     wedding: weddingDetails(wedding),
+    membershipId: membership._id.toHexString(),
     membership: { role: membershipRole(membership.role) },
     admins: admins.map(({ userId: adminId }) => ({ role: "admin" as const, isYou: adminId === userId })),
     viewerName,

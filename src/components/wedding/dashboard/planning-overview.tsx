@@ -1,3 +1,4 @@
+import { due, eventLabel, initials, owner, priorities, type DashboardTasks } from "@/modules/tasks/task";
 import { useRouter } from "next/navigation";
 import { eventHours, type EventSummary } from "@/modules/events/event";
 import { Icon } from "@/components/home/icon";
@@ -8,12 +9,10 @@ const { attending, pending, declined } = sample.rsvp;
 const replies = attending + declined;
 const invitations = replies + pending;
 const percent = (count: number, total: number) => Math.round(count / total * 100);
-const completion = percent(sample.completed, sample.taskCount);
 const rupees = (value: number) => "₹" + value.toLocaleString("en-IN");
 const spent = sample.expenses.reduce((sum, [, cost]) => sum + cost, 0);
 
 const metrics = [
-  ["Tasks", "check", sample.completed, "Tasks completed", sample.taskCount],
   ["Guests", "users", sample.guests, "Total guests"],
   ["RSVP", "mail", replies, "Invitations answered", invitations],
   ["Expenses", "wallet", rupees(spent), "Recorded expenses"],
@@ -49,20 +48,27 @@ function RsvpRing() {
   );
 }
 
-export function PlanningOverview({ events, timezone, onPreview }: { events: EventSummary | null; timezone: string; onPreview: (feature: string) => void }) {
+export function PlanningOverview({ tasks, events, timezone, onPreview }: { tasks: DashboardTasks | null; events: EventSummary | null; timezone: string; onPreview: (feature: string) => void }) {
   const router = useRouter();
+  const completion = tasks?.total ? percent(tasks.completed, tasks.total) : 0;
+  const openTasks = () => router.push("/wedding/tasks");
   const openEvents = () => router.push("/wedding/events");
   return (
     <section aria-labelledby="planning">
       <div className={styles.row}>
         <h2 id="planning">Planning overview</h2>
-        <span className={styles.sample}>Sample data except events</span>
+        <span className={styles.sample}>Sample data except events and tasks</span>
       </div>
       <div className={styles.metrics}>
         <button onClick={openEvents}>
           <span className={styles.row}>Events<Icon name="calendar" /></span>
           <strong>{events?.count ?? "—"}</strong>
           <span>{events ? "Wedding events" : "Events unavailable"}</span>
+        </button>
+        <button onClick={openTasks}>
+          <span className={styles.row}>Tasks<Icon name="check" /></span>
+          <strong>{tasks ? <>{tasks.completed}<small> / {tasks.total}</small></> : "—"}</strong>
+          <span>{tasks ? "Tasks completed" : "Tasks unavailable"}</span>
         </button>
         {metrics.map(([label, icon, value, caption, total]) => (
           <button key={label} onClick={() => onPreview(label)}>
@@ -104,15 +110,25 @@ export function PlanningOverview({ events, timezone, onPreview }: { events: Even
         <section>
           <div className={styles.row}>
             <h3>Upcoming tasks</h3>
-            <button onClick={() => onPreview("Tasks")}>View all <Icon name="arrow" /></button>
+            <button onClick={openTasks}>View all <Icon name="arrow" /></button>
           </div>
-          <p className={styles.row}>{sample.completed} of {sample.taskCount} completed <b>{completion}%</b></p>
-          <div className={styles.bar}><span style={{ width: completion + "%" }} /></div>
-          {sample.tasks.map(([task, due, owner]) => (
-            <button className={styles.task} key={task} onClick={() => onPreview("Tasks")}>
-              <span>{task}<small>{due} · {owner}</small></span><span className={styles.avatar}>{owner[0]}</span>
-            </button>
-          ))}
+          {!tasks ? <p>Tasks unavailable. Open the task list to retry.</p> : <>
+            <p className={styles.row}>{tasks.completed} of {tasks.total} completed <b>{completion}%</b></p>
+            <div className={styles.bar}><span style={{ width: completion + "%" }} /></div>
+            {!tasks.upcoming.length && <p>No open tasks with a due date.</p>}
+            {tasks.upcoming.map(task => {
+              const deadline = due(task, timezone, tasks.today);
+              return (
+                <button className={styles.task} key={task.id} onClick={() => router.push("/wedding/tasks?task=" + task.id)}>
+                  <span>{task.title}
+                    <small>{eventLabel(task)} · {priorities[task.priority]} priority</small>
+                    <small>{owner(task)} · {deadline.overdue && "Overdue · "}{deadline.label}</small>
+                  </span>
+                  <span className={styles.avatar}>{initials(task)}</span>
+                </button>
+              );
+            })}
+          </>}
         </section>
         <section>
           <div className={styles.row}>

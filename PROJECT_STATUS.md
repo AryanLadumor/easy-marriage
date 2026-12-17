@@ -1,6 +1,6 @@
 # EasyMarriage project status
 
-Last updated December 16, 2026. Development branch `dev`.
+Last updated December 17, 2026. Development branch `dev`.
 
 ## Milestones
 
@@ -124,8 +124,19 @@ Last updated December 16, 2026. Development branch `dev`.
 - Signed-in headless Chrome checks passed for empty state, required fields, overnight create, details, editing, archiving back to empty, grouped dates, dashboard links and schedule widths of 320, 390 and 1280 px. The developer reported manual QA passed. Cover uploads are deferred.
 - Fixed the independent review’s P2 archive response finding. Local integration checks confirmed the first and repeated DELETE returned HTTP 200 with exactly `{"success":true}`, session renewal cookies and private no-store caching. Lint, type checking and staged diff checks passed after the fix. Approved for push to `dev`. Deployment remains unverified.
 
+- Events was pushed to `origin/dev` in `2d78ecc`.
+
+### December 17, 2026 — Wedding tasks
+
+- Added the V2 task cards, create/edit forms, details, completion and reopening, permanent delete confirmation, tabs, filters and pagination at `/wedding/tasks`. The dashboard uses real totals and the four earliest dated incomplete tasks, including overdue work. Undated tasks stay in the task list.
+- Added `/api/tasks` and `/api/tasks/[taskId]` for active Admins and Managers. Assignments and event links are wedding-scoped. Tasks retain references to former members and archived events. Due dates follow the wedding time zone.
+- Signed-in local tests with isolated MongoDB and email delivery disabled passed for validation, membership and wedding isolation, combined filters, pagination, stale updates and deletes, completion timestamps, retained references and hard deletion. Chrome passed the empty-state create, edit, complete, reopen and delete flow, My tasks, mobile filtering, clearing no matches, long titles, dashboard links and width checks at 320, 390, 768, 1024 and 1280 px.
+- Lint, TypeScript, webpack production build and staged diff checks passed again after the pagination fix. Deployment remains unverified.
+- Fixed the pagination review finding locally. The planner now redirects out-of-range pages to the last available filtered page after edits or deletions. With 21 completed tasks in isolated MongoDB, Chrome reopened the only task on page 2 and showed all 20 remaining cards on page 1, preserving status, priority, event and assignee filters. TypeScript, targeted ESLint and diff checks passed. Re-review and manual QA remain pending.
+
 ## Remaining work
 
+- Proposed next milestone for discussion is Guest Management, including one record per invitation, party limits and invited events. Implementation has not started.
 - Signup rejects passwords shorter than eight characters. The form still gives a generic error for that case.
 - Review the dashboard and member screens signed in on desktop and mobile. Confirm both invitation and verification delivery before the pilot. Replace dashboard samples as each module ships.
 - Set up initial pilot Admin onboarding and password recovery. Configure Vercel, Cron, private R2 and database access before the pilot. Cover uploads, gallery, guest invitations and RSVP, and vendor discovery remain planned features.

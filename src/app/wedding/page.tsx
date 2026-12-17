@@ -1,3 +1,4 @@
+import { dashboardTasks } from "@/modules/tasks/task-service";
 import { eventSummary } from "@/modules/events/event-service";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
@@ -20,9 +21,15 @@ export default async function WeddingOverviewPage({ searchParams }: {
   const { created, saved } = await searchParams;
   const confirmation = saved === "1" ? "Wedding details saved" : created === "1" ? "Workspace created" : null;
 
+  const [events, tasks] = await Promise.all([
+    eventSummary(wedding.id).catch(() => null),
+    dashboardTasks(wedding.id, wedding.timezone).catch(() => null),
+  ]);
+
   return (
     <Dashboard
-      events={await eventSummary(wedding.id).catch(() => null)}
+      events={events}
+      tasks={tasks}
       name={viewerName}
       admin={admin}
       adminCount={admins.length}

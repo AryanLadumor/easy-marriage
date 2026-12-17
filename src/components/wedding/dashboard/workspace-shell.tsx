@@ -17,7 +17,7 @@ const groups = [
 export function WorkspaceShell({ name, admin, active, children }: {
   name: string;
   admin: boolean;
-  active: "Dashboard" | "Events";
+  active: "Dashboard" | "Events" | "Tasks";
   children: ReactNode | ((preview: (feature: string) => void) => ReactNode);
 }) {
   const drawer = useRef<HTMLDialogElement>(null);
@@ -87,8 +87,8 @@ export function WorkspaceShell({ name, admin, active, children }: {
       {groups.map(([heading, items]) => (
         <div key={heading}>
           <h2>{heading}</h2>
-          {items.map(([label, icon]) => label === "Events" ? (
-            <Link key={label} href="/wedding/events" prefetch={false} aria-current={active === label ? "page" : undefined}
+          {items.map(([label, icon]) => label === "Events" || label === "Tasks" ? (
+            <Link key={label} href={label === "Events" ? "/wedding/events" : "/wedding/tasks"} prefetch={false} aria-current={active === label ? "page" : undefined}
               onClick={() => drawer.current?.close()}><Icon name={icon} />{label}</Link>
           ) : (
             <button key={label} onClick={() => comingSoon(label)}><Icon name={icon} />{label}</button>

@@ -1,3 +1,5 @@
+import { responded, type RsvpSummary } from "@/modules/invitations/invitation";
+import { RsvpChart } from "../invitations/rsvp-chart";
 import { formatGuestCount, type GuestSummary } from "@/modules/guests/guest";
 import { due, eventLabel, initials, owner, priorities, type DashboardTasks } from "@/modules/tasks/task";
 import { useRouter } from "next/navigation";
@@ -6,49 +8,16 @@ import { Icon } from "@/components/home/icon";
 import { sample } from "./sample";
 import styles from "./dashboard.module.css";
 
-const { attending, pending, declined } = sample.rsvp;
-const replies = attending + declined;
-const invitations = replies + pending;
 const percent = (count: number, total: number) => Math.round(count / total * 100);
 const rupees = (value: number) => "₹" + value.toLocaleString("en-IN");
 const spent = sample.expenses.reduce((sum, [, cost]) => sum + cost, 0);
 
 const metrics = [
-  ["RSVP", "mail", replies, "Invitations answered", invitations],
   ["Expenses", "wallet", rupees(spent), "Recorded expenses"],
   ["Vendors", "store", sample.vendors, "Saved vendors"],
 ] as const;
 
-function RsvpRing() {
-  const segments = [
-    ["Attending", attending, "var(--home-wine)", 0],
-    ["Awaiting reply", pending, "#e48ca1", attending],
-    ["Declined", declined, "#dfd2d6", attending + pending],
-  ] as const;
-  return (
-    <>
-      <div className={styles.ring}>
-        <svg viewBox="0 0 120 120" aria-hidden="true">
-          {segments.map(([label, value, color, offset]) => (
-            <circle key={label} cx="60" cy="60" r="51" fill="none" stroke={color} strokeWidth="14"
-              pathLength={invitations} strokeDasharray={`${value - 1} ${invitations - value + 1}`}
-              strokeDashoffset={-offset} transform="rotate(-90 60 60)" />
-          ))}
-        </svg>
-        <div><strong>{invitations}</strong>Invitations</div>
-      </div>
-      <dl className={styles.legend}>
-        {segments.map(([label, value, color]) => (
-          <div className={styles.row} key={label}>
-            <dt><span style={{ background: color }} />{label}</dt><dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </>
-  );
-}
-
-export function PlanningOverview({ guests, tasks, events, timezone, onPreview }: { guests: GuestSummary | null; tasks: DashboardTasks | null; events: EventSummary | null; timezone: string; onPreview: (feature: string) => void }) {
+export function PlanningOverview({ rsvp, guests, tasks, events, timezone, onPreview }: { rsvp: RsvpSummary | null; guests: GuestSummary | null; tasks: DashboardTasks | null; events: EventSummary | null; timezone: string; onPreview: (feature: string) => void }) {
   const router = useRouter();
   const completion = tasks?.total ? percent(tasks.completed, tasks.total) : 0;
   const openTasks = () => router.push("/wedding/tasks");
@@ -57,7 +26,7 @@ export function PlanningOverview({ guests, tasks, events, timezone, onPreview }:
     <section aria-labelledby="planning">
       <div className={styles.row}>
         <h2 id="planning">Planning overview</h2>
-        <span className={styles.sample}>RSVP, expenses and vendors show sample data</span>
+        <span className={styles.sample}>Expenses and vendors show sample data</span>
       </div>
       <div className={styles.metrics}>
         <button onClick={openEvents}>
@@ -75,10 +44,15 @@ export function PlanningOverview({ guests, tasks, events, timezone, onPreview }:
           <strong>{guests ? formatGuestCount(guests.groups) : "—"}</strong>
           <span>{guests ? "Maximum invited guests · " + formatGuestCount(guests.capacity) : "Guest list unavailable"}</span>
         </button>
-        {metrics.map(([label, icon, value, caption, total]) => (
+        <button onClick={() => router.push("/wedding/rsvp")}>
+          <span className={styles.row}>RSVP<Icon name="mail" /></span>
+          <strong>{rsvp ? <>{formatGuestCount(responded(rsvp))}<small> / {formatGuestCount(rsvp.totalGuests)}</small></> : "—"}</strong>
+          <span>{rsvp ? formatGuestCount(rsvp.totalPeopleAttending) + " people attending" : "RSVP unavailable"}</span>
+        </button>
+        {metrics.map(([label, icon, value, caption]) => (
           <button key={label} onClick={() => onPreview(label)}>
             <span className={styles.row}>{label}<Icon name={icon} /></span>
-            <strong>{value}{total && <small> / {total}</small>}</strong>
+            <strong>{value}</strong>
             <span>{caption}</span>
           </button>
         ))}
@@ -108,9 +82,10 @@ export function PlanningOverview({ guests, tasks, events, timezone, onPreview }:
         <section>
           <div className={styles.row}>
             <h3>RSVP overview</h3>
-            <button aria-label="View RSVP" onClick={() => onPreview("RSVP")}><Icon name="arrow" /></button>
+            <button aria-label="View RSVP" onClick={() => router.push("/wedding/rsvp")}><Icon name="arrow" /></button>
           </div>
-          <RsvpRing />
+          {rsvp ? <RsvpChart summary={rsvp} /> : <p>RSVP counts unavailable.</p>}
+          {guests && <div className={styles.row}><p>{formatGuestCount(guests.invitationsSent)} of {formatGuestCount(guests.groups)} invitations emailed</p><button onClick={() => router.push("/wedding/invitations")}>Invitations <Icon name="arrow" /></button></div>}
         </section>
         <section>
           <div className={styles.row}>

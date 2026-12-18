@@ -149,6 +149,7 @@ expenses
 photos
 
 email_jobs
+email_requests
 ```
 
 There is intentionally no separate collection for:
@@ -1150,11 +1151,13 @@ The initial Guest Management increment creates this secret but exposes no sharin
 URL or public invitation endpoint. The subsequent sharing/RSVP increment
 (2026-09-16) retrieves the existing secret via a wedding-scoped explicit projection.
 Public token resolution projects only the owner fields needed for the invitation.
-RSVP updates condition on guest ID, wedding ID, token, `__v`, and current capacity;
-they increment `__v` and set status, attendance count, and `rsvpUpdatedAt` together.
+RSVP updates condition on guest ID, wedding ID, token, the guest revision, and current capacity.
+The native MongoDB implementation uses the monotonic `updatedAt` revision shared
+with guest CRUD and saves status, attendance count, and `rsvpUpdatedAt` together.
 The wedding-scoped summary aggregates guest groups by status and sums saved
 attendance, independently of maximum party capacity. No new domain collection is
-needed. Existing HMAC-keyed MongoDB rate counters also limit public RSVP writes.
+needed. HMAC-keyed MongoDB counters in `rsvpRateLimits` limit public RSVP writes
+and expire via a TTL index.
 
 ---
 
@@ -1704,7 +1707,9 @@ Photo collection is reserved for gallery photos.
 email_jobs
 ```
 
-Used only for asynchronous bulk email.
+Used for guest invitation and RSVP reminder email jobs, including immediate sends for idempotency and delivery history.
+
+`email_requests` stores one reservation per wedding and request UUID, with a unique compound index on `weddingId` and `batchId`. The reservation records the email type, selection fingerprint, job count and skipped count. The reservation and its email jobs commit in the same MongoDB transaction, so a simultaneous conflicting request cannot change the batch recipients. Existing batches can acquire a reservation on their first matching replay.
 
 Examples:
 
@@ -1743,6 +1748,14 @@ EmailJob {
     batchId: String?,
 
     idempotencyKey: String,
+    // Active jobs have a unique wedding, guest and type combination.
+    active: Boolean,
+    guestName: String,
+    firstAttemptAt: Date?,
+    uncertain: Boolean?,
+    snapshot: Object?,
+    selectionKey: String,
+    onlyUnsent: Boolean?,
 
     attempts: Number,
 
@@ -2964,11 +2977,10 @@ expenses
 photos
 
 email_jobs
+email_requests
 ```
 
-Total:
-
-**13 primary collections**
+The application collections include a request-reservation collection for email idempotency alongside the Better Auth-managed records.
 
 This is intentionally smaller than creating a collection for every product noun.
 

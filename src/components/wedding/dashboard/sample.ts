@@ -1,7 +1,6 @@
 // Illustrative planning data until each module is connected.
 export const sample = {
   vendors: 8,
-  rsvp: { attending: 120, pending: 54, declined: 12 },
   expenses: [
     ["Venue & catering", 620000],
     ["Photography & film", 275000],

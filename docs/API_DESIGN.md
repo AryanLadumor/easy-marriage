@@ -1303,9 +1303,8 @@ endpoint, public invitation page, email delivery, or RSVP submission. Guest CRUD
 never returns the raw token. Later sharing retrieves the existing secret rather
 than rotating it on each request. Deleting its owner invalidates any future link.
 
-As of 2026-09-16, link retrieval, public invitation viewing, RSVP submission, and
-RSVP summaries (§45, §50–52) are implemented. Guest email delivery, bulk actions
-and reminders (§46–49) remain deferred. Copy/open actions do not mark emails sent.
+Link retrieval, public invitation viewing, RSVP submissions and RSVP summaries (§45, §50–52) are implemented. The second invitation increment adds guest email delivery, bulk actions, reminders and batch progress (§46–49, §85–87). Copy/open actions do not mark emails sent.
+Authenticated email preview is available at POST /api/guests/actions/email-preview with the same scope plus a type (GUEST_INVITATION or RSVP_REMINDER). Individual and bulk send requests may provide X-Email-Request-Id (UUID v4) for idempotent submission. Immediate sends return success after delivery acceptance or HTTP 202 with a batch summary reference when pending or failed. Bulk sends return HTTP 202 with batchId and jobsCreated.
 
 ---
 
@@ -1315,8 +1314,8 @@ and reminders (§46–49) remain deferred. Copy/open actions do not mark emails 
 
 Authentication required. Admin or Manager membership is required; the guest lookup
 uses the membership’s wedding ID. Cross-wedding or missing guests return 404.
-The stable URL uses the configured `NEXT_PUBLIC_APP_URL` origin, never the request
-Host header. Responses are private and not cached. UI supports copy (with a manual
+The stable URL uses the configured `NEXT_PUBLIC_APP_URL` origin (or the existing
+`BETTER_AUTH_URL` when omitted). If both are set they must agree. Responses are private and not cached. UI supports copy (with a manual
 fallback) and open-in-new-tab; sharing via other apps is manual.
 
 ### Response
@@ -1629,8 +1628,10 @@ attendingCount = 0
 
 The same endpoint may be used later to modify RSVP. One response applies to the
 whole guest group. Repeating the current status/count is idempotent. Updates check
-the guest version and current capacity atomically, increment `__v`, and save
-`rsvpUpdatedAt`. A concurrent edit returns 409; reduced capacity returns a friendly
+the guest version and current capacity atomically and save `rsvpUpdatedAt`.
+The current native MongoDB implementation uses a monotonic `updatedAt` revision
+shared with guest CRUD, exposed as an ETag for conditional RSVP submissions.
+A concurrent edit returns 409; reduced capacity returns a friendly
 `PARTY_SIZE_CHANGED` validation error. The UI refreshes the invitation while
 retaining the draft so the guest can review and retry.
 
@@ -2471,7 +2472,7 @@ Batch must belong to current Wedding.
 }
 ```
 
-No separate `email_batches` collection is required.
+Batch progress is derived from `email_jobs`. The separate `email_requests` collection reserves request IDs and recipient selections atomically with job creation.
 
 Aggregation can use `EmailJob.batchId`.
 
@@ -2499,11 +2500,11 @@ This may be deferred if the initial UI does not expose retry controls.
 
 # 87. Internal Email Worker
 
-## POST `/api/internal/jobs/email`
+## GET or POST `/api/internal/jobs/email`
 
 Not accessible to normal users.
 
-Called by Vercel Cron.
+Called by Vercel Cron using GET, with POST also supported for internal invocation.
 
 Authentication uses internal Cron secret.
 

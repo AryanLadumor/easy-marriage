@@ -22,7 +22,7 @@ export type GuestEvent = { id: string; name: string; startsAt: string; endsAt?: 
 export type GuestFields = { name: string; email: string; phone: string; maxGuests: number; invitedEventIds: string[]; notes: string };
 export type Guest = GuestFields & {
   id: string; invitedEvents: GuestEvent[]; rsvpStatus: RsvpStatus; attendingCount: number | null;
-  invitationSentAt: string | null; lastReminderSentAt: string | null; updatedAt: string;
+  invitationSentAt: string | null; lastReminderSentAt: string | null; reminderCount?: number; updatedAt: string;
 };
-export type GuestSummary = { groups: number; capacity: number };
+export type GuestSummary = { groups: number; capacity: number; invitationsSent: number };
 export type GuestList = { data: Guest[]; pagination: { page: number; limit: number; total: number; totalPages: number } };

@@ -8,7 +8,7 @@ import type { Guest, GuestEvent, GuestFields, GuestList, GuestSummary, RsvpStatu
 type EventRow = Omit<GuestEvent, "id" | "startsAt" | "endsAt" | "archivedAt"> & {
   weddingId: ObjectId; startsAt: Date; endsAt?: Date | null; archivedAt?: Date | null;
 };
-type GuestRow = Omit<GuestFields, "invitedEventIds"> & {
+export type GuestRow = Omit<GuestFields, "invitedEventIds"> & {
   _id: ObjectId; weddingId: ObjectId; invitedEventIds: ObjectId[];
   emailNormalized: string; invitationToken: string;
   invitationSentAt: Date | null; lastReminderSentAt: Date | null; reminderCount: number;
@@ -19,8 +19,8 @@ type ReadRow = Omit<GuestRow, "invitationToken" | "emailNormalized">;
 const privateFields = { invitationToken: 0, emailNormalized: 0 } as const;
 
 export async function guestStore(id: string) {
-  const { db } = await getWeddingStore();
-  return { weddingId: new ObjectId(id), guests: db.collection<GuestRow>("guests"), events: db.collection<EventRow>("events") };
+  const { db, client } = await getWeddingStore();
+  return { client, db, weddingId: new ObjectId(id), guests: db.collection<GuestRow>("guests"), events: db.collection<EventRow>("events") };
 }
 type Store = Awaited<ReturnType<typeof guestStore>>;
 
@@ -42,13 +42,14 @@ function serialize(row: ReadRow, events: GuestEvent[]): Guest {
     invitedEvents: events.filter(event => invitedEventIds.includes(event.id)),
     rsvpStatus: row.rsvpStatus, attendingCount: row.attendingCount ?? null,
     invitationSentAt: row.invitationSentAt?.toISOString() ?? null,
-    lastReminderSentAt: row.lastReminderSentAt?.toISOString() ?? null, updatedAt: row.updatedAt.toISOString(),
+    lastReminderSentAt: row.lastReminderSentAt?.toISOString() ?? null, reminderCount: row.reminderCount ?? 0, updatedAt: row.updatedAt.toISOString(),
   };
 }
 
-export async function listGuests(store: Store, query: URLSearchParams, events?: GuestEvent[]): Promise<GuestList> {
+export async function listGuests(store: Store, query: URLSearchParams, events?: GuestEvent[], guestIds?: ObjectId[]): Promise<GuestList> {
   const { page, limit, search, rsvp, eventId, sent } = guestQuery(query);
   const filter: Filter<GuestRow> = { weddingId: store.weddingId };
+  if (guestIds) filter._id = { $in: guestIds };
   if (rsvp) filter.rsvpStatus = rsvp;
   if (eventId) filter.invitedEventIds = eventId;
   if (sent !== null) filter.invitationSentAt = sent === "true" ? { $ne: null } : null;
@@ -70,10 +71,10 @@ export async function guestSummary(id: string): Promise<GuestSummary> {
   const store = await guestStore(id);
   const totals = await store.guests.aggregate<GuestSummary>([
     { $match: { weddingId: store.weddingId } },
-    { $group: { _id: null, groups: { $sum: 1 }, capacity: { $sum: "$maxGuests" } } },
+    { $group: { _id: null, groups: { $sum: 1 }, capacity: { $sum: "$maxGuests" }, invitationsSent: { $sum: { $cond: [{ $ne: [{ $ifNull: ["$invitationSentAt", null] }, null] }, 1, 0] } } } },
     { $project: { _id: 0 } },
   ]).next();
-  return totals ?? { groups: 0, capacity: 0 };
+  return totals ?? { groups: 0, capacity: 0, invitationsSent: 0 };
 }
 
 const missing = () => new WeddingError(404, "NOT_FOUND", "This guest is unavailable.");
@@ -137,7 +138,14 @@ export async function saveGuest(store: Store, payload: unknown, id?: string, rev
 export async function deleteGuest(store: Store, id: string, revision: string | null) {
   const row = await find(store, id);
   if (revision !== null && revision !== JSON.stringify(row.updatedAt.toISOString())) throw conflict();
-  const result = await store.guests.deleteOne({ weddingId: store.weddingId, _id: row._id, updatedAt: row.updatedAt });
-  if (!result.deletedCount) throw conflict();
+  const session = store.client.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const result = await store.guests.deleteOne({ weddingId: store.weddingId, _id: row._id, updatedAt: row.updatedAt }, { session });
+      if (!result.deletedCount) throw conflict();
+      await store.db.collection("email_jobs").updateMany({ weddingId: store.weddingId, guestId: row._id, status: "PENDING" },
+        { $set: { status: "CANCELLED", active: false, nextAttemptAt: null, updatedAt: new Date(), lastError: "Guest deleted." } }, { session });
+    });
+  } finally { await session.endSession(); }
   return { success: true };
 }

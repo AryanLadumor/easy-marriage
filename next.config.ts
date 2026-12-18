@@ -8,6 +8,8 @@ const nextConfig: NextConfig = {
   logging: {
     incomingRequests: {
       ignore: [
+        /^\/invite(?:[/?]|$)/,
+        /^\/api\/public\/invitations(?:[/?]|$)/,
         /^\/api\/auth\/verify-email(?:\?|$)/,
         /^\/(?:api\/(?:public\/)?)?member-invitations\/[A-Za-z0-9_-]{43}(?:[/?]|$)/,
       ],
@@ -15,6 +17,9 @@ const nextConfig: NextConfig = {
   },
   async headers() {
     return [
+      "/invite/:path*",
+      "/api/public/invitations/:path*",
+      "/api/guests/:guestId/invitation-link",
       "/member-invitations/:path*",
       "/api/member-invitations/:path*",
       "/api/public/member-invitations/:path*",

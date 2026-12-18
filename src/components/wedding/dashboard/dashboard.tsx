@@ -2,8 +2,10 @@
 
 import type { DashboardTasks } from "@/modules/tasks/task";
 import type { GuestSummary } from "@/modules/guests/guest";
+import type { RsvpSummary } from "@/modules/invitations/invitation";
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Icon } from "@/components/home/icon";
 import type { EventSummary } from "@/modules/events/event";
@@ -12,6 +14,7 @@ import { PlanningOverview } from "./planning-overview";
 import styles from "./dashboard.module.css";
 
 type Props = {
+  rsvp: RsvpSummary | null;
   guests: GuestSummary | null;
   tasks: DashboardTasks | null;
   events: EventSummary | null;
@@ -36,7 +39,8 @@ function countdown(date: string, timezone: string) {
   return `${Math.abs(days)} ${Math.abs(days) === 1 ? "day" : "days"} ${days > 0 ? "to go" : "ago"}`;
 }
 
-export function Dashboard({ guests, tasks, events, name, admin, adminCount, title, groomName, brideName, date, city, timezone, timezoneLabel, description, confirmation }: Props) {
+export function Dashboard({ rsvp, guests, tasks, events, name, admin, adminCount, title, groomName, brideName, date, city, timezone, timezoneLabel, description, confirmation }: Props) {
+  const router = useRouter();
   const [remaining, setRemaining] = useState("");
   const formatted = new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeZone: "UTC" }).format(new Date(date));
 
@@ -46,6 +50,14 @@ export function Dashboard({ guests, tasks, events, name, admin, adminCount, titl
     const timer = setInterval(refresh, 60000);
     return () => clearInterval(timer);
   }, [date, timezone]);
+
+  useEffect(() => {
+    const refresh = () => router.refresh();
+    const storage = (event: StorageEvent) => { if (event.key === "easymarriage-rsvp-change") refresh(); };
+    window.addEventListener("focus", refresh);
+    window.addEventListener("storage", storage);
+    return () => { window.removeEventListener("focus", refresh); window.removeEventListener("storage", storage); };
+  }, [router]);
 
   return (
     <WorkspaceShell name={name} admin={admin} active="Dashboard">
@@ -75,7 +87,7 @@ export function Dashboard({ guests, tasks, events, name, admin, adminCount, titl
               </div>
             </div>
           </section>
-          <PlanningOverview guests={guests} tasks={tasks} events={events} timezone={timezone} onPreview={comingSoon} />
+          <PlanningOverview rsvp={rsvp} guests={guests} tasks={tasks} events={events} timezone={timezone} onPreview={comingSoon} />
           <section className={styles.details}>
             <h2>Wedding details</h2>
             <p>{timezoneLabel} · Active admins: {adminCount}</p>

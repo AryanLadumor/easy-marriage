@@ -1,6 +1,7 @@
 "use client";
 
 import type { DashboardTasks } from "@/modules/tasks/task";
+import type { GuestSummary } from "@/modules/guests/guest";
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -11,6 +12,7 @@ import { PlanningOverview } from "./planning-overview";
 import styles from "./dashboard.module.css";
 
 type Props = {
+  guests: GuestSummary | null;
   tasks: DashboardTasks | null;
   events: EventSummary | null;
   name: string;
@@ -34,7 +36,7 @@ function countdown(date: string, timezone: string) {
   return `${Math.abs(days)} ${Math.abs(days) === 1 ? "day" : "days"} ${days > 0 ? "to go" : "ago"}`;
 }
 
-export function Dashboard({ tasks, events, name, admin, adminCount, title, groomName, brideName, date, city, timezone, timezoneLabel, description, confirmation }: Props) {
+export function Dashboard({ guests, tasks, events, name, admin, adminCount, title, groomName, brideName, date, city, timezone, timezoneLabel, description, confirmation }: Props) {
   const [remaining, setRemaining] = useState("");
   const formatted = new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeZone: "UTC" }).format(new Date(date));
 
@@ -73,7 +75,7 @@ export function Dashboard({ tasks, events, name, admin, adminCount, title, groom
               </div>
             </div>
           </section>
-          <PlanningOverview tasks={tasks} events={events} timezone={timezone} onPreview={comingSoon} />
+          <PlanningOverview guests={guests} tasks={tasks} events={events} timezone={timezone} onPreview={comingSoon} />
           <section className={styles.details}>
             <h2>Wedding details</h2>
             <p>{timezoneLabel} · Active admins: {adminCount}</p>

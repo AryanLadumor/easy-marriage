@@ -53,7 +53,7 @@ export function displayDate(iso: string, timeZone: string) {
   return new Date(iso).toLocaleDateString("en-GB", { dateStyle: "full", timeZone });
 }
 
-export function eventHours(event: WeddingEvent, timeZone: string) {
+export function eventHours(event: Pick<EventFields, "startsAt" | "endsAt">, timeZone: string) {
   const time = (value: string) => new Date(value).toLocaleTimeString("en-US", {
     timeZone, hour: "numeric", minute: "2-digit",
   });

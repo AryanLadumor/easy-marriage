@@ -1,3 +1,4 @@
+import { formatGuestCount, type GuestSummary } from "@/modules/guests/guest";
 import { due, eventLabel, initials, owner, priorities, type DashboardTasks } from "@/modules/tasks/task";
 import { useRouter } from "next/navigation";
 import { eventHours, type EventSummary } from "@/modules/events/event";
@@ -13,7 +14,6 @@ const rupees = (value: number) => "₹" + value.toLocaleString("en-IN");
 const spent = sample.expenses.reduce((sum, [, cost]) => sum + cost, 0);
 
 const metrics = [
-  ["Guests", "users", sample.guests, "Total guests"],
   ["RSVP", "mail", replies, "Invitations answered", invitations],
   ["Expenses", "wallet", rupees(spent), "Recorded expenses"],
   ["Vendors", "store", sample.vendors, "Saved vendors"],
@@ -48,7 +48,7 @@ function RsvpRing() {
   );
 }
 
-export function PlanningOverview({ tasks, events, timezone, onPreview }: { tasks: DashboardTasks | null; events: EventSummary | null; timezone: string; onPreview: (feature: string) => void }) {
+export function PlanningOverview({ guests, tasks, events, timezone, onPreview }: { guests: GuestSummary | null; tasks: DashboardTasks | null; events: EventSummary | null; timezone: string; onPreview: (feature: string) => void }) {
   const router = useRouter();
   const completion = tasks?.total ? percent(tasks.completed, tasks.total) : 0;
   const openTasks = () => router.push("/wedding/tasks");
@@ -57,7 +57,7 @@ export function PlanningOverview({ tasks, events, timezone, onPreview }: { tasks
     <section aria-labelledby="planning">
       <div className={styles.row}>
         <h2 id="planning">Planning overview</h2>
-        <span className={styles.sample}>Sample data except events and tasks</span>
+        <span className={styles.sample}>RSVP, expenses and vendors show sample data</span>
       </div>
       <div className={styles.metrics}>
         <button onClick={openEvents}>
@@ -69,6 +69,11 @@ export function PlanningOverview({ tasks, events, timezone, onPreview }: { tasks
           <span className={styles.row}>Tasks<Icon name="check" /></span>
           <strong>{tasks ? <>{tasks.completed}<small> / {tasks.total}</small></> : "—"}</strong>
           <span>{tasks ? "Tasks completed" : "Tasks unavailable"}</span>
+        </button>
+        <button onClick={() => router.push("/wedding/guests")}>
+          <span className={styles.row}>Guest groups<Icon name="users" /></span>
+          <strong>{guests ? formatGuestCount(guests.groups) : "—"}</strong>
+          <span>{guests ? "Maximum invited guests · " + formatGuestCount(guests.capacity) : "Guest list unavailable"}</span>
         </button>
         {metrics.map(([label, icon, value, caption, total]) => (
           <button key={label} onClick={() => onPreview(label)}>

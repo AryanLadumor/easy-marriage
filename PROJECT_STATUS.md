@@ -1,6 +1,6 @@
 # EasyMarriage project status
 
-Last updated December 17, 2026. Development branch `dev`.
+Last updated December 18, 2026. Development branch `dev`.
 
 ## Milestones
 
@@ -134,9 +134,16 @@ Last updated December 17, 2026. Development branch `dev`.
 - Lint, TypeScript, webpack production build and staged diff checks passed again after the pagination fix. Deployment remains unverified.
 - Fixed the pagination review finding locally. The planner now redirects out-of-range pages to the last available filtered page after edits or deletions. With 21 completed tasks in isolated MongoDB, Chrome reopened the only task on page 2 and showed all 20 remaining cards on page 1, preserving status, priority, event and assignee filters. TypeScript, targeted ESLint and diff checks passed. Re-review and manual QA remain pending.
 
-## Remaining work
+### December 17–18, 2026 — Guest Management
 
-- Proposed next milestone for discussion is Guest Management, including one record per invitation, party limits and invited events. Implementation has not started.
+- Implemented the approved Stitch Guest Management designs at `/wedding/guests`, including guest cards, details, create and edit drawers, delete confirmation, search, filters and alphabetical pagination. The dashboard shows saved guest groups and summed party limits.
+- Added wedding-scoped guest CRUD. It supports shared family email addresses, active event selection, retained archived associations, optimistic updates and attendance capacity validation. Invitation secrets are excluded from ordinary responses. RSVP badges are read-only. Public invitation links, email delivery and RSVP submission are planned separately.
+- Isolated MongoDB API checks passed for validation, wedding scope, search, filters, pagination, invitation secret exclusion, archival associations, stale edits and deletion.
+- Chrome verified guest creation, details, editing, mobile filtering and permanent deletion using an isolated local database. TypeScript, ESLint, the webpack production build and Git diff checks passed. Independent review and manual QA are pending.
+- Addressed both review findings. POST, PATCH and the guest form share optional email validation. The planner, cards and dashboard use explicit `en-IN` count formatting. Isolated API checks rejected malformed domains and accepted cleared and valid email addresses. Chrome confirmed editing and clearing email and consistent count formatting with a `de-DE` browser locale. TypeScript, ESLint, webpack production build and staged diff checks passed again on December 18. Approved for push to `dev`. Re-review, manual QA and deployment verification remain pending.
+
+## Remaining work
+- Next milestone is digital invitation link sharing, the guest-facing invitation and RSVP, and live RSVP summaries. Email sending and reminders follow in a separate increment.
 - Signup rejects passwords shorter than eight characters. The form still gives a generic error for that case.
 - Review the dashboard and member screens signed in on desktop and mobile. Confirm both invitation and verification delivery before the pilot. Replace dashboard samples as each module ships.
 - Set up initial pilot Admin onboarding and password recovery. Configure Vercel, Cron, private R2 and database access before the pilot. Cover uploads, gallery, guest invitations and RSVP, and vendor discovery remain planned features.
